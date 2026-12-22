@@ -9,9 +9,11 @@ import {
   mayReadOrder,
   mustRefuseElevation,
   ORDER_LIST_STATUSES,
+  PREVIOUS_SDK_DOCUMENT_HASHES,
   SDK_DOCUMENT_HASHES,
   orderEditorReason,
   quoteAcceptOrderId,
+  quoteOverLimit,
   signLastOrder,
   singleField,
   upstreamAuth,
@@ -19,7 +21,7 @@ import {
 } from './orderEditorRouting.js'
 import { parseDocument } from './graphqlGuards.js'
 import { createViewerLookup } from './viewer.js'
-import { documentHash } from './registrationRouting.js'
+import { documentHash } from './documentHash.js'
 
 process.env.COOKIE_SIGNING_SECRET = 'order-editor-routing-test'
 
@@ -286,9 +288,8 @@ test('a Bearer upstream does not accept is a guest: only the signed last order',
   assert.equal(await may(ORDERS_DOC, { input: { userId: [73], status: ['NEW', 'CONFIRMED', 'VALIDATED', 'ORDER'] } }, { viewer }), false)
 })
 
-test('order reads and registration go upstream on the order-editor key without the Bearer', () => {
+test('order reads go upstream on the order-editor key without the Bearer', () => {
   assert.deepEqual(upstreamAuth('order-read', 'tok'), { orderEditorKey: true, bearer: undefined })
-  assert.deepEqual(upstreamAuth('registration', 'tok'), { orderEditorKey: true, bearer: undefined })
   assert.deepEqual(upstreamAuth('checkout', 'tok'), { orderEditorKey: true, bearer: 'tok' })
   assert.deepEqual(upstreamAuth('quote-accept', 'tok'), { orderEditorKey: true, bearer: 'tok' })
   assert.deepEqual(upstreamAuth(null, 'tok'), { orderEditorKey: false, bearer: 'tok' })
@@ -376,12 +377,13 @@ test('the SDK checkout documents elevate only for the last order', async () => {
 
 test('the pinned hashes match the installed SDK documents (update them after an SDK upgrade)', async () => {
   for (const [name, hash] of SDK_DOCUMENT_HASHES) {
-    assert.equal(documentHash(parseDocument(await sdkDocument(name))), hash, name)
+    const accepted = [hash, PREVIOUS_SDK_DOCUMENT_HASHES.get(name)]
+    assert.ok(accepted.includes(documentHash(parseDocument(await sdkDocument(name)))), name)
     assert.equal(isSdkDocument(parseDocument(await sdkDocument(name)), name), true, name)
   }
   assert.deepEqual(
     [...SDK_DOCUMENT_HASHES.keys()].sort(),
-    ['contactRegister', 'order', 'orderGetPDF', 'orderSetStatus', 'orders', 'quoteGetPDF', 'triggerOrderSendConfirm', 'triggerQuoteSendRequest'],
+    ['cartProcess', 'contactRegister', 'order', 'orderGetPDF', 'orderSetStatus', 'orders', 'quoteGetPDF', 'triggerOrderSendConfirm', 'triggerQuoteSendRequest'],
   )
 })
 
@@ -445,14 +447,13 @@ test('checkout mutations run only elevated and as the SDK documents; never on th
   // Hidden next to another field, aliased or in a fragment: never elevated, still refused.
   assert.equal(refuse('mutation { cartStart { cartId } x: orderSetStatus(input: { orderId: 9, status: "NEW" }) { id } }', null), true)
   assert.equal(refuse('mutation { ...M } fragment M on Mutation { triggerQuoteSendRequest(input: { orderId: 9 }) }', null), true)
-  // Public self-registration's contactRegister and everything else keep the storefront key.
+  // A contactRegister without a reason and everything else keep the storefront key (server.js refuses the former).
   assert.equal(refuse(await sdkDocument('contactRegister'), null), false)
   assert.equal(refuse(await sdkDocument('cartProcess'), null), false)
   assert.equal(refuse('{ products { itemsFound } }', null), false)
-  // Order reads must be the SDK's documents too; registration pins its own.
+  // Order reads must be the SDK's documents too.
   assert.equal(refuse(await sdkDocument('order'), 'order-read'), false)
   assert.equal(refuse('{ order(orderId: 9) { id } }', 'order-read'), true)
-  assert.equal(refuse(await sdkDocument('companyCreate'), 'registration'), false)
 })
 
 test('the SDK order documents are served to their owner only', async () => {
@@ -499,4 +500,26 @@ test('parallel requests with the same last-order cookie: only one reserves the c
   log.release(9, 's')
   assert.equal(log.reserve(9, 's'), true)
   assert.equal(log.reserve(9, 's'), false)
+})
+
+test('an over-limit purchaser may not accept a quote above the limit for its company', () => {
+  const viewer = { type: 'Contact', userId: 73, purchaserLimits: [{ companyId: 11, limit: 500 }] }
+  assert.equal(quoteOverLimit({ companyId: 11, total: { net: 600 } }, viewer), true)
+  assert.equal(quoteOverLimit({ companyId: 11, total: { net: 500 } }, viewer), false)
+  // Another company's quote, a contact without a PURCHASER config, a customer.
+  assert.equal(quoteOverLimit({ companyId: 12, total: { net: 9999 } }, viewer), false)
+  assert.equal(quoteOverLimit({ companyId: 11, total: { net: 9999 } }, { type: 'Contact', userId: 74 }), false)
+  assert.equal(quoteOverLimit({ companyId: 11, total: { net: 9999 } }, { type: 'Customer', userId: 9 }), false)
+  // A 0 limit authorizes nothing.
+  const zero = { type: 'Contact', userId: 73, purchaserLimits: [{ companyId: 11, limit: 0 }] }
+  assert.equal(quoteOverLimit({ companyId: 11, total: { net: 1 } }, zero), true)
+})
+
+test('a quote without a company counts for the default company, and one without a total is over', () => {
+  const viewer = { type: 'Contact', userId: 73, companyId: 11, purchaserLimits: [{ companyId: 11, limit: 500 }] }
+  assert.equal(quoteOverLimit({ companyId: null, total: { net: 600 } }, viewer), true)
+  assert.equal(quoteOverLimit({ total: { net: 400 } }, viewer), false)
+  for (const total of [null, {}, { net: null }, { net: 'x' }]) {
+    assert.equal(quoteOverLimit({ companyId: 11, total }, viewer), true, JSON.stringify(total))
+  }
 })

@@ -1,6 +1,7 @@
 {
   "acceptButton": "Offerte accepteren",
   "expiredMessage": "Deze offerte is verlopen.",
+  "overLimitMessage": "Uw autorisatielimiet is te laag om deze offerte als bestelling te plaatsen. Neem contact met ons op.",
   "processing": "Verwerken...",
   "termsConsent": "Ik ga akkoord met de {link}",
   "termsLink": "Algemene voorwaarden",

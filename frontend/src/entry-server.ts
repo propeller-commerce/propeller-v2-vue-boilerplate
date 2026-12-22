@@ -21,13 +21,23 @@ import {
   prefetchProduct,
   prefetchCategory,
   prefetchSearch,
+  prefetchBrand,
   prefetchCluster,
   prefetchCmsPage,
   prefetchHome,
   prefetchBlog,
   prefetchBlogPost,
 } from './router/ssrPrefetch'
-import { fetchMenu, getAnonymousInfra, getServerInfra, resolveBaseCategoryId, resolveAnonymousUserId } from './lib/server'
+import {
+  fetchMenu,
+  getAnonymousInfra,
+  getServerInfra,
+  resolveBaseCategoryId,
+  resolveAnonymousUserId,
+  type ServerInfra,
+} from './lib/server'
+import { portalMode } from './lib/config'
+import { menuInfraFor } from './lib/catalog/closedPortal'
 import { useMenuStore } from './stores/menu'
 import { useLanguageStore } from './stores/language'
 import { usePriceStore } from './stores/price'
@@ -57,6 +67,7 @@ const SSR_LOADERS: Record<
   product: prefetchProduct,
   category: prefetchCategory,
   search: prefetchSearch,
+  brand: prefetchBrand,
   cluster: prefetchCluster,
   cms: prefetchCmsPage,
   home: prefetchHome,
@@ -115,9 +126,15 @@ export async function render(
   // refs (no storage/cookie), which then serialize into `__INITIAL_STATE__` so
   // the client hydrates authenticated too — no flash, no client-side redirect.
   const authToken = ssrContext.cookies['access_token']
+  let viewerInfra: ServerInfra | null = null
+  // A live session cookie (server.js drops an expired one) or a verified CMS preview passes the
+  // closed-shop page gate even without a verified viewer; what a page shows is decided on the verified
+  // viewer (ssrPrefetch, the GraphQL proxy).
+  useAuthStore(pinia).pageGatePass = !!authToken || ssrContext.cmsPreview === true
   if (authToken) {
     try {
       const infra = await getServerInfra(ssrContext.cookies)
+      viewerInfra = infra
       if (infra.user) {
         useAuthStore(pinia).hydrateFromServer(infra.user)
         // Seed the active company from the contact's default company so the
@@ -173,9 +190,11 @@ export async function render(
       const rootId = await resolveBaseCategoryId()
       // Store, not the URL: it is cookie-seeded above and the router guard has
       // already applied any prefix, so it covers unprefixed pages too.
-      const tree = await fetchMenu(getAnonymousInfra(useLanguageStore(pinia).language), rootId)
+      const language = useLanguageStore(pinia).language
       const menuStore = useMenuStore(pinia)
-      menuStore.setTree(tree)
+      // A closed shop builds the menu for the viewer; without one the client asks the gated proxy.
+      const menuInfra = menuInfraFor(portalMode, viewerInfra, () => getAnonymousInfra(language))
+      if (menuInfra) menuStore.setTree(await fetchMenu(menuInfra, rootId, language))
       // Seed the id too: if the client ever has to fetch the menu itself — which
       // is exactly what happens after a language switch clears the tree — it
       // must use the same root, not a literal from config.
@@ -203,6 +222,11 @@ export async function render(
         console.error(`[ssr] prefetch failed for ${resolved.fullPath}:`, err)
       }
     }
+  }
+
+  // A loader sent the request elsewhere (closed shop: a visitor on a CMS page).
+  if (ssrContext.redirect) {
+    return { html: '', initialState: '{}', headTags: '', htmlAttrs: '', bodyAttrs: '', redirect: ssrContext.redirect, status: 302 }
   }
 
   // Make sure the menu finished before we serialise Pinia state. It started

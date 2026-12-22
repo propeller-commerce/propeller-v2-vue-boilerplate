@@ -30,15 +30,18 @@ import {
   fetchCmsPage,
   fetchCmsArticles,
   fetchCmsArticle,
+  viewerPricesHidden,
   type ServerInfra,
   type ListingFetchOptions,
 } from '@/lib/server'
 import { isHomeSlug } from '@/lib/cms/core'
-import { DEFAULT_LANGUAGE } from '@/lib/config'
+import { DEFAULT_LANGUAGE, localizeHref, portalMode } from '@/lib/config'
+import { closedPortalBlocks, parsePublicPaths } from '@/lib/catalog/closedPortal'
 import { ProductSortField, SortOrder } from '@propeller-commerce/propeller-sdk-v2'
 import type { ProductTextFilterInput } from '@propeller-commerce/propeller-sdk-v2'
 import { AttributeType } from '@propeller-commerce/propeller-sdk-v2'
-import { parseAvailability } from '@/lib/listingParams'
+import { parseAvailability, parseFiltersFromQuery } from '@/lib/listingParams'
+import { listingOptionsFor } from '@/lib/catalog/listingGate'
 
 /**
  * Browsing language for an SSR fetch: the URL's prefix wins, else the stored
@@ -51,42 +54,20 @@ function routeLanguage(route: RouteLocationNormalized, ctx?: SSRContext): string
   return cookie ? cookie.toUpperCase() : DEFAULT_LANGUAGE
 }
 
-/** Query keys that are listing controls, not attribute filters. */
-const RESERVED_QUERY_KEYS = [
-  'page',
-  'minPrice',
-  'maxPrice',
-  'offset',
-  'sortField',
-  'sortOrder',
-  'availability',
-]
-
 /**
- * Turn a route query into `ProductTextFilterInput[]` — the same parse the
- * catalog views do client-side, so a refreshed filtered URL server-renders
- * the *filtered* first page.
+ * Turn a route query into `ProductTextFilterInput[]` with the views' own
+ * parser, so a refreshed filtered URL server-renders the *filtered* first page
+ * and a tracking parameter (utm_*, gclid) or other non-JSON value is no filter.
  */
 function buildTextFilters(
   query: RouteLocationNormalized['query'],
 ): ProductTextFilterInput[] {
-  const out: ProductTextFilterInput[] = []
-  for (const [key, value] of Object.entries(query)) {
-    if (RESERVED_QUERY_KEYS.includes(key)) continue
-    const raw = Array.isArray(value) ? value[0] : value
-    if (typeof raw !== 'string') continue
-    let values: string[]
-    try {
-      const parsed = JSON.parse(raw)
-      values = Array.isArray(parsed) ? parsed.map(String) : [String(parsed)]
-    } catch {
-      values = [raw]
-    }
-    if (values.length) {
-      out.push({ name: key, values, exclude: false, type: AttributeType.TEXT })
-    }
-  }
-  return out
+  return Object.entries(parseFiltersFromQuery(query)).map(([name, values]) => ({
+    name,
+    values,
+    exclude: false,
+    type: AttributeType.TEXT,
+  }))
 }
 
 /** Read a numeric query param. */
@@ -116,6 +97,16 @@ function listingOptions(
     availability,
     minStock,
   }
+}
+
+/** True when the URL narrows the listing (attribute, price or stock filter). */
+function hasListingFilters(o: ListingFetchOptions): boolean {
+  return (
+    (o.textFilters?.length ?? 0) > 0 ||
+    o.priceFilterMin !== undefined ||
+    o.priceFilterMax !== undefined ||
+    (o.availability ?? 'all') !== 'all'
+  )
 }
 
 /**
@@ -198,6 +189,32 @@ export async function prefetchSearch(
   }
 }
 
+/** Brand page — the first page of products whose manufacturer is `:name` (router-decoded). */
+export async function prefetchBrand(
+  route: RouteLocationNormalized,
+  ctx: SSRContext,
+): Promise<void> {
+  // Untrimmed: the API's manufacturers filter matches the stored name exactly.
+  const brand = String(route.params.name || '')
+  if (!brand.trim()) {
+    ctx.status = 404
+    return
+  }
+  const lang = routeLanguage(route, ctx)
+  const infra = await getListingInfra(ctx.cookies, lang)
+  seedAuth(infra, ctx)
+  const options = listingOptions(route, ProductSortField.RELEVANCE)
+  const products = await fetchSearch(infra, '', { ...options, manufacturers: [brand] })
+  // No products and no filters: an unknown brand, so 404 with the empty state. Judged on what
+  // fetchSearch sent, which has no price range for a viewer who may not see prices; the verdict
+  // rides in the seed so the view's empty state follows it, not client auth state.
+  const filtered = hasListingFilters(listingOptionsFor(options, viewerPricesHidden(infra)))
+  if (products && products.itemsFound === 0 && !filtered) ctx.status = 404
+  if (products) {
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'brand', brand, filtered, data: products })
+  }
+}
+
 /**
  * CMS catch-all (`:slug+`) — resolve the slug to a CMS page via the server
  * `fetchCmsPage` seam. A real page seeds the store and keeps the 200; a genuine
@@ -217,6 +234,7 @@ export async function prefetchCmsPage(
   }
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
+  if (closedToVisitor(route, ctx, infra)) return
   seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const extraHeaders = preprHeadersFrom(ctx)
@@ -231,6 +249,25 @@ export async function prefetchCmsPage(
   } else {
     ctx.status = 404
   }
+}
+
+const PORTAL_PUBLIC_PATHS = parsePublicPaths(import.meta.env.VITE_PORTAL_PUBLIC_PATHS)
+
+/**
+ * Closed shop: CMS content only for a Contact or Customer the API verifies (`infra.user`) or a CMS
+ * preview. The router's gate lets any session cookie through, a forged one too; this sends that
+ * visitor to the login page instead. When upstream could not be asked, the page renders without
+ * its content as a 503: the login page would only send a signed-in buyer back. True when it held
+ * the content back.
+ */
+function closedToVisitor(route: RouteLocationNormalized, ctx: SSRContext, infra: ServerInfra): boolean {
+  const urlLang = route.params.lang as string | undefined
+  if (portalMode !== 'closed' || !closedPortalBlocks(route.path, urlLang, !!infra.user || inPreview(ctx), PORTAL_PUBLIC_PATHS)) {
+    return false
+  }
+  if (infra.viewerFailed) ctx.status = 503
+  else ctx.redirect = `${localizeHref('/login', routeLanguage(route, ctx))}?redirect=${encodeURIComponent(route.fullPath)}`
+  return true
 }
 
 /** Prepr personalization headers the server bridge forwarded (empty off-Prepr). */
@@ -263,6 +300,7 @@ export async function prefetchHome(
 ): Promise<void> {
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
+  if (closedToVisitor(route, ctx, infra)) return
   seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const page = await fetchCmsPage(infra, 'home', {
@@ -283,6 +321,7 @@ export async function prefetchBlog(
 ): Promise<void> {
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
+  if (closedToVisitor(route, ctx, infra)) return
   seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const articles = await fetchCmsArticles(infra, lang, {
@@ -304,6 +343,7 @@ export async function prefetchBlogPost(
   }
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
+  if (closedToVisitor(route, ctx, infra)) return
   seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const article = await fetchCmsArticle(infra, slug, lang, {

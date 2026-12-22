@@ -107,6 +107,11 @@ function injectGoogleTag(): void {
     const gtm = document.createElement('script');
     gtm.async = true;
     gtm.src = `https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(gtmId)}`;
+    // The page's CSP nonce, as in Google's nonce-aware snippet: GTM passes it on to the scripts of
+    // Custom HTML tags (browsers without 'strict-dynamic' need it). Read the property: the attribute
+    // reads empty once the page has loaded.
+    const nonce = document.querySelector<HTMLScriptElement>('script[nonce]')?.nonce;
+    if (nonce) gtm.setAttribute('nonce', nonce);
     first?.parentNode?.insertBefore(gtm, first);
     return;
   }

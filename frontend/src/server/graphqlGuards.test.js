@@ -6,7 +6,9 @@ import {
   inspectDocument,
   isCacheableQuery,
   parseDocument,
+  registrationRefusal,
   SDK_ALIASES,
+  selectsField,
   selectsOrderRead,
   withoutPriceFilters,
 } from './graphqlGuards.js'
@@ -205,4 +207,24 @@ test("vue-ui's machines query aliases (machine_<n>: machine) are not foreign; ot
   assert.equal(inspect('{ machine_0: machine(id: "a") { id } machine_12: machine(id: "b") { id } }').foreignAlias, false)
   assert.equal(inspect('{ m: machine(id: "a") { id } }').foreignAlias, true)
   assert.equal(inspect('{ machine_0: product(productId: 1) { productId } }').foreignAlias, true)
+})
+
+test('a field is found anywhere in a document: aliased, next to others', () => {
+  assert.equal(selectsField(parseDocument('mutation { a: companyCreate(input: { name: "x" }) { companyId } }'), 'companyCreate'), true)
+  assert.equal(selectsField(parseDocument('mutation { cartStart { cartId } b: contactRegister(input: { email: "x", parentId: 2 }) { __typename } }'), 'contactRegister'), true)
+  assert.equal(selectsField(parseDocument('mutation { companyAddressCreate(input: {}) { id } }'), 'companyCreate'), false)
+})
+
+test('the proxy registers nobody: registration steps are refused, addresses only for a signed-in user', () => {
+  const refusal = (query, signedIn) => registrationRefusal(parseDocument(query), signedIn)
+  for (const signedIn of [false, true]) {
+    assert.match(refusal('mutation { companyCreate(input: { name: "x" }) { companyId } }', signedIn), /company registration/)
+    assert.match(refusal('mutation { c: customerRegister(input: { email: "x" }) { __typename } }', signedIn), /customer registration/)
+  }
+  for (const field of ['companyAddressCreate', 'customerAddressCreate']) {
+    const query = `mutation { cartStart { cartId } ${field}(input: {}) { id } }`
+    assert.equal(refusal(query, false), 'Forbidden: sign in to add an address', field)
+    assert.equal(refusal(query, true), null, field)
+  }
+  assert.equal(refusal('mutation { login(input: { email: "x", password: "y" }) { session { accessToken } } }', false), null)
 })

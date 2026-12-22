@@ -44,11 +44,12 @@ const validatedCompanyId = computed<number | undefined>(() => {
 // A `selected_company` from a previous session outlives logout whenever the
 // `userLoggedOut` event is missed (expiry, another tab, cleared cookies), and
 // then scopes anonymous catalog reads to a company the request cannot
-// authorize. Drop it once auth has settled on anonymous.
+// authorize. Drop it once auth has settled on anonymous. Not while SSR saw a session cookie whose
+// viewer lookup failed (`pageGatePass`): that buyer is still signed in, and a reload restores them.
 watch(
-  () => [auth.isLoading, auth.hasSession, auth.user, company.companyId] as const,
-  ([loading, session, user, selected]) => {
-    if (loading || session || user || selected == null) return
+  () => [auth.isLoading, auth.hasSession, auth.user, auth.pageGatePass, company.companyId] as const,
+  ([loading, session, user, gatePass, selected]) => {
+    if (loading || session || user || gatePass || selected == null) return
     company.clearSelectedCompany()
   },
   { immediate: true },

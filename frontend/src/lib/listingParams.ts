@@ -30,9 +30,17 @@ export const RESERVED_QUERY_KEYS = [
 ] as const;
 
 /**
+ * Largest quantity a URL can ask for. The API's stock filter is a GraphQL
+ * Int, so a bigger N failed the whole query; the cap also bounds the
+ * anonymous cache keys. Same value as core-ui's `MAX_STOCK_THRESHOLD`.
+ */
+export const MAX_STOCK_THRESHOLD = 99999;
+
+/**
  * Parse the `availability` query param: bare `in-stock` or `in-stock:N`.
  * Anything else (missing, unrecognised, garbage/sub-1 `N`) falls back to
- * `'all'` / the minimum threshold rather than manufacturing bad state.
+ * `'all'` / the minimum threshold rather than manufacturing bad state;
+ * N above `MAX_STOCK_THRESHOLD` is clamped to it.
  */
 export function parseAvailability(
   raw: string | string[] | undefined | null,
@@ -43,7 +51,7 @@ export function parseAvailability(
   if (selection !== 'in-stock') return { availability: 'all', minStock: MIN_STOCK_THRESHOLD };
   const parsedQty = qty !== undefined ? parseInt(qty, 10) : NaN;
   const minStock = Number.isFinite(parsedQty) && parsedQty >= MIN_STOCK_THRESHOLD
-    ? parsedQty
+    ? Math.min(parsedQty, MAX_STOCK_THRESHOLD)
     : MIN_STOCK_THRESHOLD;
   return { availability: 'in-stock', minStock };
 }
@@ -92,29 +100,34 @@ export function parseFiltersFromQuery(
 ): Record<string, string[]> {
   const result: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(query)) {
-    if ((RESERVED_QUERY_KEYS as readonly string[]).includes(key)) continue;
-    // Ignore marketing/tracking params (gclid, utm_*, fbclid, …). Without this
-    // an ad/email/social click filtered on a bogus attribute → zero products.
-    if (isTrackingKey(key)) continue;
-    const raw = Array.isArray(value) ? value[0] : value;
-    if (typeof raw !== 'string') continue;
-    // A real facet param's value is ALWAYS a JSON-stringified string array —
-    // that is how the app encodes filters. Anything that doesn't parse to an
-    // array wasn't produced by this app (a stray/unknown param), so drop it
-    // rather than manufacture a filter that matches nothing. This is the core
-    // fix: the old `catch { result[key] = [raw] }` turned every unknown scalar
-    // param into an empty-listing filter.
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(parsed)) continue;
-    const values = parsed.map(String).filter((v) => v.length > 0);
-    if (values.length > 0) result[key] = values;
+    const values = filterValues(key, value);
+    if (values?.length) result[key] = values;
   }
   return result;
+}
+
+/** An attribute filter's values: a JSON string array under a key that is not reserved or tracking (utm_*, gclid). */
+function filterValues(key: string, value: unknown): string[] | undefined {
+  if ((RESERVED_QUERY_KEYS as readonly string[]).includes(key) || isTrackingKey(key)) return undefined;
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  return parsed.map(String).filter((v) => v.length > 0);
+}
+
+/** The query to keep on a language switch: attribute values are per language, so filters and the page go. */
+export function queryForLanguageSwitch<T extends Record<string, unknown>>(query: T): T {
+  const filterKeys = Object.keys(query).filter((key) => filterValues(key, query[key]) !== undefined);
+  if (filterKeys.length === 0) return query;
+  const kept: Record<string, unknown> = { ...query };
+  for (const key of [...filterKeys, 'page']) delete kept[key];
+  return kept as T;
 }
 
 /** The parsed, typed listing state derived from a route query. */

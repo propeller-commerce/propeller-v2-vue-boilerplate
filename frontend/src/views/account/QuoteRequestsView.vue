@@ -15,7 +15,7 @@
         :columnConfig="{ id: '#', date: t.colDate, status: t.colStatus, total: t.colTotal }"
         :columns="['id', 'date', 'status', 'total']"
         :channelIds="[channelId]"
-        :searchFields="['term', 'createdAt', 'price']"
+        :searchFields="['term', 'createdAt', 'price', 'sortInput']"
         :enableSearch="true"
         :initialSearchForm="initialSearchForm"
         :onSearchApply="persistFilters"

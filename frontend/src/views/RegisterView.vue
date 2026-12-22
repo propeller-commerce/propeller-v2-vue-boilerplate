@@ -11,21 +11,11 @@
         :buttonText="registerFormLabels.submitButton"
         :countries="COUNTRIES_MAP"
         :cart="cartStore.cart as Cart | null"
+        :preferredLanguage="languageStore.language"
+        :onRegisterSubmit="submitRegistration"
         :afterRegistration="
-          (
-            user: any,
-            accessToken: any,
-            refreshToken: any,
-            expiresAt: any,
-            anonymousCart: any,
-          ) =>
-            handleAfterRegistration(
-              user,
-              accessToken,
-              refreshToken,
-              expiresAt,
-              anonymousCart,
-            )
+          (user: any, _accessToken: any, _refreshToken: any, _expiresAt: any, anonymousCart: any) =>
+            handleAfterRegistration(user, anonymousCart)
         "
         :onLoginClick="() => router.push(localizeHref('/login', languageStore.language))"
       />
@@ -51,6 +41,8 @@ import { useCart } from "@propeller-commerce/propeller-v2-vue-ui";
 import type { AnyUser } from "@propeller-commerce/propeller-v2-vue-ui";
 import { RegisterForm } from '@propeller-commerce/propeller-v2-vue-ui';
 import { COUNTRIES_MAP } from "@/composables/shared/utils/countries";
+import { registerOnServer } from "@/lib/auth/registerOnServer";
+import type { RegisterSubmitRequest } from "@propeller-commerce/propeller-v2-vue-ui";
 import { useTranslations } from '@/lib/i18n/composable';
 import { useHead } from '@unhead/vue';
 
@@ -74,26 +66,30 @@ const { fetchActiveCart, resolveCart } = useCart({
   configuration,
 });
 
+// The account type, also when the new account is not signed in (no user comes back).
+let submittedType: RegisterSubmitRequest["userType"] = "Customer";
+function submitRegistration(request: RegisterSubmitRequest) {
+  submittedType = request.userType;
+  return registerOnServer(request, localizeHref("/account", languageStore.language));
+}
+
 async function handleAfterRegistration(
-  user: Contact | Customer,
-  accessToken?: string,
-  refreshToken?: string,
-  expiresAt?: string,
+  user: Contact | Customer | null,
   anonymousCart?: Cart | null,
 ) {
   // `registration_submitted` covers BOTH outcomes; `sign_up` only the one that
   // ends signed in. Keeping them separate is what makes "how many registrations
   // need manual approval" answerable — with one event it is not.
-  const accountType = (user as Contact).contactId != null ? "contact" : "customer";
+  const accountType = submittedType === "Contact" ? "contact" : "customer";
   track(
     "registration_submitted",
-    { account_type: accountType, requires_approval: !accessToken },
+    { account_type: accountType, requires_approval: !user },
     `registration_submitted:${accountType}:${Math.floor(Date.now() / 5000)}`,
   );
 
-  // No token means the form was used with `automaticLogin: false`. The user
-  // exists server-side but isn't signed in here — send them to the login page.
-  if (!accessToken) {
+  // No user: registered but not signed in (no auto-login, or the account awaits
+  // approval). Send them to the login page.
+  if (!user) {
     router.push(localizeHref("/login", languageStore.language));
     return;
   }
@@ -112,8 +108,8 @@ async function handleAfterRegistration(
 
   const cleanUser = user;
   authStore.setUser(cleanUser);
-  // The tokens go to the server (httpOnly cookies), never into storage.
-  authStore.setSession(accessToken, refreshToken);
+  // /api/register already set the httpOnly session cookies.
+  authStore.sessionStartedOnServer();
 
   window.dispatchEvent(new CustomEvent("userLoggedIn"));
 

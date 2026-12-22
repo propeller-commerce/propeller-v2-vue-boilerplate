@@ -12,7 +12,7 @@
         :labels="quoteLabels"
         :statusLabels="orderStatusLabels"
         :rowsClickable="true"
-        :searchFields="['term', 'createdAt', 'price']"
+        :searchFields="['term', 'createdAt', 'price', 'sortInput']"
         :columnConfig="{ id: '#', date: t.colDate, status: t.colStatus, validUntil: t.colValidUntil, total: t.colTotal }"
         :columns="['id', 'date', 'status', 'validUntil', 'total']"
         :enableSearch="true"

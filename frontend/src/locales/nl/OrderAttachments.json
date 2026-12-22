@@ -1,0 +1,16 @@
+{
+  "attachment": "Bijlage",
+  "colDate": "Datum",
+  "colName": "Naam",
+  "colType": "Type",
+  "download": "Downloaden",
+  "downloadFailed": "De bijlage kon niet worden gedownload: {error} ({status}).",
+  "error401": "log opnieuw in",
+  "error403": "deze bestelling is niet voor u beschikbaar",
+  "error404": "de bijlage is niet gevonden",
+  "error429": "te veel downloads, probeer het over een minuut opnieuw",
+  "error502": "het bestand is tijdelijk niet beschikbaar, probeer het later opnieuw",
+  "errorSource": "de winkel kan dit bestand niet leveren",
+  "errorTooLarge": "het bestand is te groot om hier te downloaden",
+  "title": "Bijlagen"
+}

@@ -29,6 +29,8 @@ export interface SSRContext {
    * body but the response carries the right status (SEO: deindex dead URLs).
    */
   status?: number
+  /** Where a loader sends this request instead of rendering it (302), e.g. a closed shop's login page. */
+  redirect?: string
   /**
    * Prepr personalization headers the server (`server.js`) resolved for this
    * request and forwarded onto the context (Prepr-Customer-Id, Prepr-Segments,

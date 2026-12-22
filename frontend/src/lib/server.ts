@@ -63,6 +63,8 @@ import {
 import { retypeTextFilters } from './listingParams'
 import { forVisitor, pricesHidden } from './catalog/hidePrices'
 import { listingOptionsFor } from './catalog/listingGate'
+import { buildSearchProductInput } from './catalog/searchInput'
+import { signedInUser, viewerLookupFailed } from './catalog/closedPortal'
 import { portalMode } from './config'
 import { cms } from './cms'
 import { TAG_CMS, cmsPageTag, cmsArticleTag } from './cms/core'
@@ -164,7 +166,7 @@ export const CACHE_TAGS_HEADER = 'X-Propeller-Cache-Tags'
  */
 export const TAG_CATALOG = 'catalog'
 
-type CacheableEntity = 'product' | 'category' | 'cluster' | 'menu' | 'search' | 'cms'
+type CacheableEntity = 'product' | 'category' | 'cluster' | 'menu' | 'search' | 'cms' | 'brand'
 
 /**
  * Build a Next.js-style cache tag for a cacheable entity. Single source of
@@ -290,15 +292,20 @@ function withCacheTagsServices(infra: ServerInfra, extraTags: readonly string[])
 // `user` comes from getViewer with the request's token, so upstream verified it; an
 // expired token resolves to the bare `User`, which has neither id and sees no prices.
 // (core-ui's isContentHidden covers semi-closed only, so it isn't used here.)
-function viewerPricesHidden(infra: ServerInfra): boolean {
+export function viewerPricesHidden(infra: ServerInfra): boolean {
   const user = infra.user
   const signedIn = !!user && ('contactId' in user || 'customerId' in user)
   return pricesHidden(portalMode, signedIn)
 }
 
-// Never the merchant's cost price, for anyone; no prices at all where the portal mode says
-// so. Runs inside the cache loaders, so cached entries are shaped too.
-function forViewer<T>(infra: ServerInfra, data: T): T {
+/** Whether a closed shop sends this viewer no catalog data at all (a forged cookie included). */
+function catalogHidden(infra: ServerInfra): boolean {
+  return portalMode === 'closed' && viewerPricesHidden(infra)
+}
+
+// No cost prices for anyone; no prices or (closed) no catalog for an unknown viewer, cached entries too.
+function forViewer<T>(infra: ServerInfra, data: T): T | null {
+  if (catalogHidden(infra)) return null
   return forVisitor(data, viewerPricesHidden(infra))
 }
 
@@ -334,6 +341,8 @@ export interface ServerInfra {
    * `undefined` when `cacheable` is false.
    */
   cacheTags?: readonly string[]
+  /** The viewer lookup failed (upstream unreachable), so `user` is unknown, not a guest. */
+  viewerFailed?: boolean
 }
 
 /**
@@ -354,6 +363,7 @@ export async function getServerInfra(
   const services = createServices(client)
 
   let user: Contact | Customer | null = null
+  let viewerFailed = false
   if (token) {
     try {
       // Paginate the viewer's companies + purchase-auth configs (present on
@@ -364,9 +374,11 @@ export async function getServerInfra(
         contactPAConfigInput: configuration.contactPAConfigInput,
         contactCompaniesSearchInput: configuration.contactCompaniesSearchInput,
       })
-      user = (viewer ? toPlain(viewer) : null) as Contact | Customer | null
-    } catch {
+      // Only a Contact or Customer: a forged or expired token resolves to the bare `User`, a guest.
+      user = signedInUser((viewer ? toPlain(viewer) : null) as Contact | Customer | null)
+    } catch (e) {
       user = null
+      viewerFailed = viewerLookupFailed(e)
     }
   }
 
@@ -388,6 +400,7 @@ export async function getServerInfra(
     // Without a token the render is anonymous and shares the anonymous cache.
     cacheable: !token,
     ...(!token && { cacheTags: [TAG_CATALOG] }),
+    viewerFailed,
   }
 }
 
@@ -484,6 +497,8 @@ export interface ListingFetchOptions {
   /** Minimum quantity for the `'in-stock'` selection. Defaults to the SDK's `MIN_STOCK_THRESHOLD`. */
   minStock?: number
   language?: string
+  /** Exact manufacturer names to list (brand page). Honoured by `fetchSearch` only. */
+  manufacturers?: string[]
 }
 
 /**
@@ -863,7 +878,9 @@ export async function fetchProduct(
   const tags = [tagFor('product'), tagFor('product', productId)]
   const services = withCacheTagsServices(infra, tags)
   const priceInput = buildPriceInput(infra)
-  const userId = await listingUserId(infra)
+  // Not `listingUserId`: `product` and `cluster` refuse the channel's guest account by id. Sent
+  // nothing, the API applies that account's order lists itself (PWP-1162, CLOUD-4210).
+  const userId = resolveUserId(infra.user)
   const companyId = resolveCompanyId(infra)
   return withAnonymousCache<Product | null>(infra, cacheKey, tags, async () => {
     try {
@@ -971,7 +988,8 @@ export async function fetchCategory(
  * Server-side product search — the first page of results for a search term.
  * Mirrors the client `useProductSearch` term path: it queries the base
  * category with a boosted `term` + `searchFields`. `baseCategoryId` defaults
- * to the project's configured base category.
+ * to the project's configured base category. With `manufacturers` (and an
+ * empty term) it is the brand page listing.
  */
 export async function fetchSearch(
   infra: ServerInfra,
@@ -991,25 +1009,30 @@ export async function fetchSearch(
   const sortInputs: ProductSortInput[] = [{ field: sortField, order: sortOrder }]
   const userId = await listingUserId(infra)
   const companyId = resolveCompanyId(infra)
+  const manufacturers = opts.manufacturers?.length ? opts.manufacturers : undefined
 
-  const categoryProductSearchInput: CategoryProductSearchInput = {
+  const categoryProductSearchInput = buildSearchProductInput({
     language: lang,
     page,
     offset,
     statuses: STOREFRONT_STATUSES,
-    hidden: false,
-    ...(term && { term, searchFields: SEARCH_FIELDS }),
+    term,
+    searchFields: SEARCH_FIELDS,
+    manufacturers,
     sortInputs,
-    ...buildFilterInput(opts),
-    ...(userId !== undefined && { userId }),
-    ...(companyId !== undefined && { companyId }),
-  }
+    filters: buildFilterInput(opts),
+    userId,
+    companyId,
+  }) as CategoryProductSearchInput
 
-  const cacheKey = `search:${rootCategoryId}:${lang}:${term}:${sortField}:${sortOrder}:${page}:${offset}:${stableListingKey(opts)}`
+  const cacheKey = manufacturers
+    ? `brand:${rootCategoryId}:${lang}:${term}:${JSON.stringify(manufacturers)}:${sortField}:${sortOrder}:${page}:${offset}:${stableListingKey(opts)}`
+    : `search:${rootCategoryId}:${lang}:${term}:${sortField}:${sortOrder}:${page}:${offset}:${stableListingKey(opts)}`
   // Search isn't tagged per-term — long-tail terms would explode the tag
   // namespace. Cardinality is controlled by the TTL; class-level
   // `tagFor('search')` busts all search-result entries at once.
-  const tags = [tagFor('search')]
+  // Brand is class-level too: tags travel in an ASCII header, names may not.
+  const tags = [manufacturers ? tagFor('brand') : tagFor('search')]
   const services = withCacheTagsServices(infra, tags)
   const priceInput = buildPriceInput(infra)
   return withAnonymousCache<ProductsResponse | null>(infra, cacheKey, tags, async () => {
@@ -1065,7 +1088,8 @@ export async function fetchCluster(
   const tags = [tagFor('cluster'), tagFor('cluster', clusterId)]
   const services = withCacheTagsServices(infra, tags)
   const priceInput = buildPriceInput(infra)
-  const userId = await listingUserId(infra)
+  // No guest id here, see `fetchProduct`.
+  const userId = resolveUserId(infra.user)
   const companyId = resolveCompanyId(infra)
   return withAnonymousCache<Cluster | null>(infra, cacheKey, tags, async () => {
     try {
@@ -1175,6 +1199,7 @@ export async function fetchMenu(
   language?: string,
   depth: number = MENU_DEPTH_DEFAULT,
 ): Promise<MenuCategory[]> {
+  if (catalogHidden(infra)) return []
   const lang = language ?? infra.language
   const cacheKey = `menu:${rootCategoryId}:${lang}:${depth}`
   const tags = [tagFor('menu')]

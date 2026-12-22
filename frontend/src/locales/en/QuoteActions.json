@@ -1,6 +1,7 @@
 {
   "acceptButton": "Accept Quotation",
   "expiredMessage": "This quote has expired.",
+  "overLimitMessage": "Your authorization limit is too low to place this quote as an order. Please contact us.",
   "processing": "Processing...",
   "termsConsent": "I agree to the {link}",
   "termsLink": "Terms and Conditions",

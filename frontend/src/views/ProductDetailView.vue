@@ -64,6 +64,14 @@
               :includeTax="priceStore.includeTax"
             />
 
+            <div v-if="brandName" class="propeller-product-info__brand text-sm text-muted-foreground">
+              {{ t.brand ?? 'Brand' }}:
+              <RouterLink
+                :to="configuration.urls.getBrandUrl(product?.manufacturer ?? '', languageStore.language)"
+                class="text-primary hover:underline"
+              >{{ brandName }}</RouterLink>
+            </div>
+
             <ProductPrice
               :product="product as Product"
               :price="product.price as SDKProductPrice"
@@ -211,6 +219,28 @@
           :addToCartLabels="addToCartLabels"
           :priceLabels="productPriceLabels"
         />
+
+        <RecentlyViewed
+          :productId="product.productId"
+          :cartId="cartStore.cartId || undefined"
+          taxZone="NL"
+          :showAvailability="false"
+          :showStock="true"
+          :showModal="true"
+          :createCart="true"
+          :onCartCreated="(cart: Cart) => cartStore.setCart(cart)"
+          :afterAddToCart="(cart: Cart) => cartStore.setCart(cart)"
+          :onProceedToCheckout="() => router.push(localizeHref('/checkout', languageStore.language))"
+          :onRequestQuoteClick="() => router.push(localizeHref('/checkout?mode=quote', languageStore.language))"
+          :onProductClick="(p: Product) => router.push(configuration.urls.getProductUrl(p, languageStore.language))"
+          :onClusterClick="(c: Cluster) => router.push(configuration.urls.getClusterUrl(c, languageStore.language))"
+          :labels="recentlyViewedLabels"
+          :productCardLabels="productCardLabels"
+          :clusterCardLabels="clusterCardLabels"
+          :stockLabels="itemStockLabels"
+          :addToCartLabels="addToCartLabels"
+          :priceLabels="productPriceLabels"
+        />
       </template>
     </div>
   </div>
@@ -227,7 +257,6 @@ import { useCartStore } from "@/stores/cart";
 import { useCompanyStore } from "@/stores/company";
 import { usePriceStore } from "@/stores/price";
 import { useLanguageStore } from "@/stores/language";
-import { useMenuStore } from "@/stores/menu";
 import { useSsrCatalogStore } from "@/stores/ssrCatalog";
 import { graphqlClient, productService } from "@/lib/api";
 import {
@@ -251,7 +280,7 @@ import {
   type UserBulkPriceProductInput,
 } from "@propeller-commerce/propeller-sdk-v2";
 
-import { AddToCart, AddToFavorite, Breadcrumbs, ItemStock, LoginToOrderButton, ProductBulkPrices, ProductBundles, ProductGallery, ProductInfo, ProductJsonLd, ProductPrice, ProductShortDescription, ProductSlider, ProductTabs, RequestPriceButton, isPriceOnRequest, usePriceRequest } from '@propeller-commerce/propeller-v2-vue-ui';
+import { AddToCart, AddToFavorite, Breadcrumbs, ItemStock, LoginToOrderButton, ProductBulkPrices, ProductBundles, ProductGallery, ProductInfo, ProductJsonLd, ProductPrice, ProductShortDescription, ProductSlider, ProductTabs, RecentlyViewed, RequestPriceButton, isPriceOnRequest, recordRecentlyViewed, usePriceRequest } from '@propeller-commerce/propeller-v2-vue-ui';
 import { useTranslations } from '@/lib/i18n/composable';
 import { track } from '@/lib/tracking/bus'
 import { itemOptions, trackAddToCart, trackFavoriteChange } from '@/lib/tracking/events'
@@ -295,6 +324,7 @@ const productBundlesLabels = useTranslations('ProductBundles');
 const productSliderLabels = useTranslations('ProductSlider');
 const productCardLabels = useTranslations('ProductCard');
 const clusterCardLabels = useTranslations('ClusterCard');
+const recentlyViewedLabels = useTranslations('RecentlyViewed');
 
 // Ordered list of cross-sell sections shown below the PDP fold. Each entry
 // becomes one `<ProductSlider>` with its own title — passing multiple types to
@@ -314,7 +344,6 @@ const cartStore = useCartStore();
 const companyStore = useCompanyStore();
 const priceStore = usePriceStore();
 const languageStore = useLanguageStore();
-const menuStore = useMenuStore();
 
 // SSR seed: the route's prefetch loader fetched the product server-side and
 // stashed it. Seeding `product` here means the whole detail block — gallery,
@@ -351,6 +380,8 @@ const productName = computed(() =>
     ? getLanguageString(product.value.names, languageStore.language, "")
     : "",
 );
+// Trimmed for display only: the brand link carries the stored name, which the listing matches exactly.
+const brandName = computed(() => product.value?.manufacturer?.trim() || "");
 
 // Additional product surcharges (e.g. "Statiegeld" / deposit), shown under the
 // price.
@@ -468,14 +499,15 @@ async function loadProduct() {
     const productId = parseInt(route.params.productId as string);
     // Scope exactly as the SSR fetch does, or this request prices for the
     // contact's default company and skips assortment filtering — overwriting
-    // the correct server-rendered product (PWP-1015).
+    // the correct server-rendered product (PWP-1015). A guest sends no user id: the API
+    // refuses the channel's guest account by id and applies its order lists itself (PWP-1162).
     const user = authStore.user as Contact | Customer | null;
     const companyId = resolveCompanyId();
     const userId = user
       ? ('contactId' in user
           ? (user as Contact).contactId
           : (user as Customer).customerId)
-      : menuStore.anonymousUserId ?? undefined;
+      : undefined;
     const priceInput: PriceCalculateProductInput | undefined = user
       ? {
           taxZone: configuration.taxZone,
@@ -533,6 +565,12 @@ function handlePdpAddToCart(cart: Cart, item?: CartMainItem) {
     languageStore.language,
   );
 }
+
+watch(
+  () => product.value?.productId,
+  (id) => recordRecentlyViewed('product', id),
+  { immediate: true },
+);
 
 // Keyed on the product id, so a re-render or an SPA re-entry cannot inflate it.
 watch(

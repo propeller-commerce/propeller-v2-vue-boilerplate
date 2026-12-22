@@ -297,11 +297,17 @@ watch(
   },
 )
 
-// True when a search term is present, the grid has finished loading, and the
-// server returned zero matches. Drives the simplified empty-state UI that
-// hides the filter sidebar / toolbar / pagination and offers a homepage link.
+// True when a search term is present, no filter is active, the grid has
+// finished loading, and the server returned zero matches. Drives the
+// simplified empty-state UI that hides the filter sidebar / toolbar /
+// pagination and offers a homepage link. Zero hits with a filter active keeps
+// the filters and chips so the shopper can undo it.
 const hasNoResults = computed(() =>
   !!searchTerm.value &&
+  !Object.values(filters.value).some((v) => v.length > 0) &&
+  minPrice.value === undefined &&
+  maxPrice.value === undefined &&
+  availability.value === 'all' &&
   !filtersLoading.value &&
   itemsFound.value === 0 &&
   productsResponse.value !== null,

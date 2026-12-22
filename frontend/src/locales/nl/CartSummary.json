@@ -11,5 +11,6 @@
   "totalExclVat": "Totaal excl. BTW:",
   "totalVat": "Totaal BTW:",
   "transactionCosts": "Transactiekosten:",
-  "vat": "BTW"
+  "vat": "BTW",
+  "appliedPromotions": "Toegepaste acties"
 }

@@ -29,5 +29,6 @@
   "placeQuoteRequest": "Place Quote Request",
   "selectPaymentError": "Please select a payment method",
   "selectCarrierError": "Please select a carrier",
-  "selectDeliveryDateError": "Please select a delivery date"
+  "selectDeliveryDateError": "Please select a delivery date",
+  "loadingCart": "Loading your cart…"
 }

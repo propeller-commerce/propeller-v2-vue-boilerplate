@@ -31,6 +31,8 @@ export type CatalogSeed =
   | { kind: 'product'; data: unknown }
   | { kind: 'category'; data: unknown }
   | { kind: 'search'; term: string; data: unknown }
+  /** `filtered`: the server narrowed the listing upstream (decides the brand's 404 and empty state). */
+  | { kind: 'brand'; brand: string; filtered: boolean; data: unknown }
   | { kind: 'cluster'; data: unknown }
   | { kind: 'cms'; data: unknown }
   | { kind: 'cms-article'; data: unknown }

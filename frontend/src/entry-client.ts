@@ -73,7 +73,12 @@ router.isReady().then(() => {
       language: useLanguageStore().language,
       imageSearchFilters: configuration.imageSearchFiltersGrid,
       imageVariantFilters: configuration.imageVariantFiltersSmall,
-    }).then((serverCart) => cartStore.setCart(serverCart ?? null))
+    })
+      .catch(() => null)
+      .then((serverCart) => {
+        // A cart written while this was in flight (an early add, a company switch) is newer: keep it.
+        if (!cartStore.loaded) cartStore.setCart(serverCart ?? null)
+      })
   } else {
     cartStore.hydrateFromStorage()
   }

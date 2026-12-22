@@ -110,7 +110,7 @@ test('every price-like number field in the SDK types is cleared or explicitly al
   const { readdirSync, readFileSync } = await import('node:fs')
   const dir = new URL('../../../node_modules/@propeller-commerce/propeller-sdk-v2/dist/cjs/type/', import.meta.url)
   // Counts, tax percentages, ids: not amounts.
-  const allowed = new Set(['countTotal', 'taxPercentage', 'taxPercentageDecimal', 'totalBatches', 'totalCategories', 'totalClusters', 'totalCount', 'totalDocs', 'totalDocuments', 'totalHours', 'totalProcessed', 'totalProducts', 'totalQuantity'])
+  const allowed = new Set(['countTotal', 'priceDecimals', 'taxPercentage', 'taxPercentageDecimal', 'totalAllocatedQuantity', 'totalBatches', 'totalCategories', 'totalClusters', 'totalCount', 'totalDocs', 'totalDocuments', 'totalEconomicQuantity', 'totalExpectedQuantity', 'totalFreeQuantity', 'totalHours', 'totalMatching', 'totalProcessed', 'totalProducts', 'totalQuantity'])
   const missing = new Set<string>()
   const files = readdirSync(dir).filter((f) => f.endsWith('.d.ts') && !f.includes('Input'))
   assert.ok(files.length > 100)

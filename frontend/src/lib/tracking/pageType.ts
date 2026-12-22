@@ -19,6 +19,7 @@ const SELF_REPORTING = new Set([
   'product',
   'cluster',
   'search',
+  'brand',
   'cart',
   'checkout',
   'order-confirmation',

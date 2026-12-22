@@ -5,5 +5,9 @@
   "tryAdjusting": "Pas uw zoekterm aan, of blader door onze producten vanaf de homepagina.",
   "goToHomepage": "Naar homepagina",
   "seoTitle": "Producten zoeken",
-  "seoTitleWithTerm": "Zoeken: \"{term}\""
+  "seoTitleWithTerm": "Zoeken: \"{term}\"",
+  "brandTitle": "Merk \"{brand}\"",
+  "brandNoResults": "Geen producten gevonden voor merk \"{brand}\"",
+  "brandTryOther": "Blader door onze andere producten vanaf de homepagina.",
+  "brandSeoTitle": "Merk: {brand}"
 }

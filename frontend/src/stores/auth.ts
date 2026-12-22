@@ -3,7 +3,8 @@ import { ref, computed, watch } from 'vue'
 import { type Contact, type Customer, PurchaseRole, UserService, type ViewerVariables } from '@propeller-commerce/propeller-sdk-v2';
 import { endSession, graphqlClient, startSession } from '@/lib/api'
 import { isBrowser, safeStorage } from '@/lib/ssr'
-import { configuration } from '@/lib/config'
+import { configuration, portalMode } from '@/lib/config'
+import { useMenuStore } from '@/stores/menu'
 import { track } from '@/lib/tracking/bus'
 import { clearTrackingIdentity } from '@/lib/tracking/bootstrap'
 
@@ -51,6 +52,10 @@ export const useAuthStore = defineStore('auth', () => {
   // Whether this browser holds a session cookie. The token itself is httpOnly
   // (see lib/api.ts): set by the server, never readable here.
   const hasSession = ref(false)
+  // What SSR let through the closed-shop page gate besides a sign-in: a live session cookie whose
+  // viewer lookup failed, or a verified CMS preview. Lets later navigations through too; it signs
+  // nobody in (isAuthenticated, prices and data stay on the verified user). Dropped on logout.
+  const pageGatePass = ref(false)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
@@ -108,6 +113,11 @@ export const useAuthStore = defineStore('auth', () => {
     void startSession(accessToken, refreshToken)
   }
 
+  /** The server already set the session cookies (/api/register): nothing to send it. */
+  function sessionStartedOnServer() {
+    hasSession.value = true
+  }
+
   function clearError() {
     error.value = null
   }
@@ -127,6 +137,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     user.value = null
     hasSession.value = false
+    pageGatePass.value = false
     error.value = null
 
     // Clear localStorage except menuData
@@ -212,9 +223,13 @@ export const useAuthStore = defineStore('auth', () => {
         }
       }
     }
+    // Every logout lands here: the header, the inactivity timer, a dead session, another tab.
     const onLoggedOut = () => {
       user.value = null
       hasSession.value = false
+      pageGatePass.value = false
+      // A closed shop's menu is the buyer's own: drop it with the session.
+      if (portalMode === 'closed') useMenuStore().clearTree()
     }
 
     // The same-document `userLoggedIn` event fires only in the tab that logged
@@ -252,8 +267,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   return {
-    user, hasSession, isLoading, error, isAuthenticated,
-    setUser, setSession, clearError, updateUser, logout, refreshUser,
+    user, hasSession, pageGatePass, isLoading, error, isAuthenticated,
+    setUser, setSession, sessionStartedOnServer, clearError, updateUser, logout, refreshUser,
     isAuthManagerForCompany, hydrateFromServer,
   }
 })

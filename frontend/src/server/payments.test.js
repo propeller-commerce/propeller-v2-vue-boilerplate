@@ -163,6 +163,9 @@ test("payment routes get an order only for its owner, read with the order-editor
 test('awaitsPayment: only an UNFINISHED order; a bad id costs no lookup', async () => {
   assert.equal(await awaitsPayment('4711', async () => ({ status: 'UNFINISHED' })), true)
   assert.equal(await awaitsPayment(4711, async () => ({ status: 'NEW' })), false)
+  // An order held above a purchaser's limit is never finalized by a payment notification.
+  assert.equal(await awaitsPayment(4711, async () => ({ status: 'UNFINISHED' }), (id) => id === 4711), false)
+  assert.equal(await awaitsPayment(4712, async () => ({ status: 'UNFINISHED' }), (id) => id === 4711), true)
   let looked = false
   assert.equal(await awaitsPayment('47 11', async () => ((looked = true), { status: 'UNFINISHED' })), false)
   assert.equal(looked, false)

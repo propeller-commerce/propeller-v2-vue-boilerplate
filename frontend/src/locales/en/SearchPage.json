@@ -5,5 +5,9 @@
   "tryAdjusting": "Try adjusting your search term, or browse our products from the homepage.",
   "goToHomepage": "Go to homepage",
   "seoTitle": "Search Products",
-  "seoTitleWithTerm": "Search: \"{term}\""
+  "seoTitleWithTerm": "Search: \"{term}\"",
+  "brandTitle": "Brand \"{brand}\"",
+  "brandNoResults": "No products found for brand \"{brand}\"",
+  "brandTryOther": "Browse our other products from the homepage.",
+  "brandSeoTitle": "Brand: {brand}"
 }

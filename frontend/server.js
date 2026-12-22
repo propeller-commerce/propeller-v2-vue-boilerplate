@@ -40,9 +40,15 @@ import { clientIp, createRateLimiter, formLimiter, FORM_RATE_LIMITS } from './sr
 import { trackerGate } from './src/server/trackerAuth.js'
 import {
   argument,
+  CART_LIMIT_QUERY,
+  cartProcessAlone,
   checkoutFlag,
   createdOrderId,
   createSpentLog,
+  heldForLimit,
+  heldLastOrder,
+  holdPlacedOrder,
+  heldOrders,
   idOf,
   isOwnQuotation,
   contactRegisterParentId,
@@ -54,7 +60,12 @@ import {
   mustRefuseElevation,
   ORDER_EDITOR_CLIENT_ID,
   orderEditorReason,
+  LIMIT_REFUSALS,
+  ORDER_REQUEST_MUTATION,
+  purchaseLimitCheck,
   quoteAcceptOrderId,
+  recheckPlacedOrder,
+  refusedOrderMutation,
   signLastOrder,
   singleField,
   upstreamAuth,
@@ -65,27 +76,31 @@ import {
   inspectDocument,
   isCacheableQuery,
   parseDocument,
+  registrationRefusal,
+  selectsField,
   selectsOrderRead,
   withoutPriceFilters,
 } from './src/server/graphqlGuards.js'
 import { forVisitor, pricesHidden } from './src/server/hidePrices.js'
+import { catalogGated, refusedToVisitor } from './src/server/closedPortal.js'
+import { register, registrationLimited } from './src/server/register.js'
+import { createViewerLookup, fetchViewerFrom, freshViewerLookup, toViewer } from './src/server/viewer.js'
+import { contactLogin } from './src/server/contactLogin.js'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import {
-  COMPANY_CREATE_FIELD,
-  companyCreateVariables,
-  CONTACT_FLAG,
-  createdCompanyId,
-  mayRegisterContact,
-  registeredContact,
-  REGISTRATION_COOKIE,
-  REGISTRATION_MAX_AGE,
-  registrationLimited,
-  registrationStep,
-  selectsContactRegister,
-  selectsField,
-  signRegistration,
-  verifyRegistration,
-} from './src/server/registrationRouting.js'
-import { createViewerLookup, fetchViewerFrom } from './src/server/viewer.js'
+  attachmentHosts,
+  authorizeDownload,
+  DOWNLOAD_RATE_LIMIT,
+  downloadHeaders,
+  fetchAttachment,
+  isBrowserNavigation,
+  isClientAbort,
+  ORDER_ATTACHMENTS_QUERY,
+  refusalLogLine,
+  refusalText,
+} from './src/server/orderAttachments.js'
+import { getTranslations } from './src/server/mail/locales.js'
 import { errorSummary, isSameOrigin, isSameOriginJson, safeEqual } from './src/server/httpGuards.js'
 import {
   ACCESS_COOKIE,
@@ -145,7 +160,8 @@ import {
   isCmsPreviewActive,
   STRAPI_PREVIEW_COOKIE,
 } from './src/server/preview.js'
-import { securityHeaders, transferPolicy } from './src/server/securityHeaders.js'
+import { cspHeaders, cspMode, newNonce, securityHeaders, transferPolicy, withNonce } from './src/server/securityHeaders.js'
+import { createViolationLog, parseCspReports } from './src/server/cspReport.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -195,6 +211,8 @@ const ORDER_EDITOR_API_KEY = process.env.SSR_ORDER_EDITOR_API_KEY || ''
 // Semi-closed and closed shops (#4): /api/graphql answers carry prices only for a
 // verified Contact or Customer. The same var the client bundle is built with.
 const PRICE_GATE = pricesHidden(process.env.VITE_PORTAL_MODE, false)
+// Closed portals: only sign-in and registration for anyone the API does not know (src/server/closedPortal.js).
+const CATALOG_GATE = catalogGated(process.env.VITE_PORTAL_MODE)
 
 /**
  * The verified viewer behind a Bearer (src/server/viewer.js), for every privilege
@@ -202,7 +220,17 @@ const PRICE_GATE = pricesHidden(process.env.VITE_PORTAL_MODE, false)
  * companyIds, managerOf }` | `{ type: 'Customer', customerId }` | null. Never rejects;
  * cached per sha256(token). A token that merely parses as a JWT proves nothing.
  */
-const verifiedViewer = createViewerLookup(fetchViewerFrom(UPSTREAM, API_KEY))
+const fetchUpstreamViewer = fetchViewerFrom(UPSTREAM, API_KEY)
+const verifiedViewer = createViewerLookup(fetchUpstreamViewer)
+/** The same, uncached: for elevated actions a demoted manager must not reach on an old answer. */
+const freshVerifiedViewer = freshViewerLookup(fetchUpstreamViewer)
+/**
+ * The same for the purchase-limit check, uncached and rejecting when the lookup fails or an error may
+ * hide the limits (the strict fetcher), so the check refuses instead of seeing no limit. A token
+ * upstream doesn't accept is no viewer.
+ */
+const fetchLimitViewer = fetchViewerFrom(UPSTREAM, API_KEY, { strict: true })
+const limitCheckViewer = async (token) => (token ? toViewer(await fetchLimitViewer(token)) : null)
 
 /**
  * The request's Bearer: the httpOnly `access_token` cookie, else the Authorization
@@ -216,7 +244,7 @@ function requestBearer(req) {
   return cookieToken || headerToken || undefined
 }
 
-/** Options for a server-only cookie (signed values: last order, registration, …). */
+/** Options for a server-only cookie (signed values: last order, …). */
 function privateCookieOptions(req, maxAgeSeconds) {
   return { httpOnly: true, secure: isProd || req.secure, sameSite: 'lax', path: '/', maxAge: maxAgeSeconds * 1000 }
 }
@@ -349,8 +377,8 @@ function rateLimitProxy(req, res, next) {
  * A refused proxy request: always a JSON GraphQL error, never text, so the SDK and
  * the storefront suite can read `errors[0].extensions.code`. Messages stay generic.
  */
-function refuse(res, status, message) {
-  res.status(status).json({ errors: [{ message, extensions: { code: 'FORBIDDEN' } }] })
+function refuse(res, status, message, code = 'FORBIDDEN') {
+  res.status(status).json({ errors: [{ message, extensions: { code } }] })
 }
 
 // ── Anonymous GraphQL response cache ────────────────────────────────────────
@@ -564,6 +592,11 @@ async function proxyGraphql(req, res, rawBody) {
   if (guards.introspection) return refuse(res, 403, 'Introspection is not allowed')
   // Cost prices are removed by response key below; an alias would rename one past that.
   if (guards.costPriceAlias) return refuse(res, 403, 'Aliases on cost prices are not allowed')
+  // cartProcess only as the document's one mutation field, so the limit check below sees it.
+  if (!cartProcessAlone(doc, singleField(doc))) return refuse(res, 403, 'Forbidden: this request is not allowed')
+  // The order mutations the shop never sends (orderCreate, orderUpdate, …), whatever the key would allow.
+  const refusedMutation = refusedOrderMutation(doc)
+  if (refusedMutation) return refuse(res, 403, `${refusedMutation} is not allowed`)
 
   // Auth: the browser sends no Authorization header; the Bearer is the httpOnly
   // `access_token` cookie (POST /api/auth/session, renewed by renewSession). An explicit
@@ -573,6 +606,12 @@ async function proxyGraphql(req, res, rawBody) {
   // Looked up at most once per request, only when a decision needs it.
   let viewerPending
   const viewer = () => (viewerPending ??= verifiedViewer(bearer))
+  // One order-editor read per order per request (quote acceptance and the limit check share it).
+  const orderReads = new Map()
+  const orderOnce = (orderId) => {
+    if (!orderReads.has(orderId)) orderReads.set(orderId, editorOrder(orderId))
+    return orderReads.get(orderId)
+  }
 
   // Price gate (#4): the lookup runs alongside the upstream call. Documents that could
   // reveal prices despite the stripping wait for it: any alias the SDK doesn't use
@@ -590,6 +629,10 @@ async function proxyGraphql(req, res, rawBody) {
         body.variables = withoutPriceFilters(body.variables)
       }
     }
+  }
+
+  if (CATALOG_GATE && refusedToVisitor(doc) && !(await viewer())) {
+    return refuse(res, 401, 'Sign in to see the catalog', 'UNAUTHENTICATED')
   }
 
   // Order reads only for their owner (mayReadOrder): the verified viewer who placed the
@@ -617,35 +660,10 @@ async function proxyGraphql(req, res, rawBody) {
   const clientId = Array.isArray(clientIdHeader) ? clientIdHeader[0] : clientIdHeader
   let reason = null
   let lastOrder = null
-  // Self-registration (#12): the SDK's own companyCreate (anonymous, rate-limited,
-  // registration fields only) and companyAddressCreate for the company this browser
-  // just created. Sent without the Bearer, so only the order-editor key decides.
-  const registration = ORDER_EDITOR_API_KEY ? verifyRegistration(cookies[REGISTRATION_COOKIE]) : null
-  const regStep = ORDER_EDITOR_API_KEY
-    ? registrationStep(doc, single, body.variables, { isAnonymous: !bearer, registration })
-    : null
-  // A company is created only by that step, never by another document on the storefront key.
-  if (regStep?.kind !== 'company' && selectsField(doc, COMPANY_CREATE_FIELD)) {
-    return refuse(res, 403, 'Forbidden: company registration is not allowed here')
-  }
-  if (regStep?.kind === 'company') {
-    const retryAfter = registrationLimited(clientIp(req))
-    if (retryAfter) {
-      res.set('Retry-After', String(retryAfter))
-      return refuse(res, 429, 'Too many registrations, try again later')
-    }
-    body.variables = companyCreateVariables(body.variables)
-  }
-  // Self-registration's contact step: the SDK's own contactRegister, anonymous, into the company
-  // this browser just created, once. It needs the order-editor key, like the company and address steps.
-  const contactStep =
-    !!ORDER_EDITOR_API_KEY &&
-    isSdkDocument(doc, 'contactRegister') &&
-    mayRegisterContact(contactRegisterParentId(single, body.variables), { isAnonymous: !bearer, registration })
+  const registrationRefused = registrationRefusal(doc, !!bearer)
+  if (registrationRefused) return refuse(res, 403, registrationRefused)
   if (orderRead) {
     reason = 'order-read'
-  } else if (regStep || contactStep) {
-    reason = 'registration'
   } else if (ORDER_EDITOR_API_KEY && single) {
     const state = verifyLastOrder(cookies[LAST_ORDER_COOKIE])
     // Cookie flags plus the server's own record, which a replayed older cookie can't undo.
@@ -657,14 +675,32 @@ async function proxyGraphql(req, res, rawBody) {
       viewer: isContactRegister ? await viewer() : null,
     })
     const quoteId = reason ? null : quoteAcceptOrderId(single, body.variables)
-    if (quoteId && (await viewer()) && isOwnQuotation(await editorOrder(quoteId), await viewer())) reason = 'quote-accept'
+    if (quoteId && (await viewer()) && isOwnQuotation(await orderOnce(quoteId), await viewer())) reason = 'quote-accept'
   }
+  // A purchaser above their authorization limit (total incl. VAT) may place a quote request only.
+  let limitViewerPending
+  const limitViewer = () => (limitViewerPending ??= limitCheckViewer(bearer))
+  // The cart the check read: the recheck allows an exempted cart's own total.
+  let checkedCart = null
+  const isCheckoutStep = single?.operation === 'mutation' && ['cartProcess', 'orderSetStatus'].includes(single.node.name.value)
+  const limitCheck = isCheckoutStep
+    ? await purchaseLimitCheck(single, body.variables, {
+        viewer: limitViewer,
+        lastOrder: heldLastOrder(verifyLastOrder(cookies[LAST_ORDER_COOKIE])),
+        readCart: async (cartId) => (checkedCart = await readCartLimit(cartId, bearer)),
+        readCartAsEditor: (cartId) => (ORDER_EDITOR_API_KEY ? readCartLimit(cartId, undefined, ORDER_EDITOR_API_KEY) : Promise.resolve(null)),
+        sdkCartProcess: isSdkDocument(doc, 'cartProcess'),
+        readOrder: orderOnce,
+      })
+    : 'ok'
+  const limitRefusal = LIMIT_REFUSALS[limitCheck]
+  if (limitRefusal) return refuse(res, 403, limitRefusal)
   // Elevated requests run only as the SDK's own documents (the caller doesn't choose what
   // the order-editor key selects), and the checkout mutations only elevated: refused, never
   // sent on the storefront key instead (mustRefuseElevation).
   if (mustRefuseElevation(doc, single, reason)) return refuse(res, 403, 'Forbidden: this request is not allowed')
-  // contactRegister runs only elevated: a manager's call or this browser's own self-registration.
-  if (!reason && selectsContactRegister(doc)) return refuse(res, 403, 'Forbidden: contact registration is not allowed here')
+  // contactRegister runs only as a manager's elevated call; a guest registers through /api/register.
+  if (!reason && selectsField(doc, 'contactRegister')) return refuse(res, 403, 'Forbidden: contact registration is not allowed here')
   const auth = upstreamAuth(reason, bearer)
 
   // Only anonymous catalog queries are cacheable. An authenticated request is
@@ -742,26 +778,19 @@ async function proxyGraphql(req, res, rawBody) {
     // A checkout mutation that ran elevated is spent for this order: server log (reserved
     // above) and cookie.
     const spent = !newOrderId && succeeded ? reserved : null
+    // Held: a quote request above the limit, or an order whose cart grew after the check, or whose
+    // total couldn't be read back (set to REQUEST). Its checkout may then only keep it a request.
+    const held = newOrderId
+      ? await holdPlacedOrder(heldOrders, newOrderId, limitCheck, async () =>
+          recheckPlacedOrder(newOrderId, await limitViewer(), checkedCart, editorOrder, setOrderRequest),
+        )
+      : ''
     const lastOrderValue = newOrderId
-      ? signLastOrder(newOrderId)
+      ? signLastOrder(newOrderId, held)
       : spent
         ? signLastOrder(lastOrder.orderId, uniqueFlags(lastOrder.used + spent))
         : null
     if (lastOrderValue) res.cookie(LAST_ORDER_COOKIE, lastOrderValue, privateCookieOptions(req, LAST_ORDER_MAX_AGE))
-  }
-
-  // Remember the company this browser just registered, and which of its addresses exist.
-  if (regStep && succeeded) {
-    const newCompanyId = regStep.kind === 'company' ? createdCompanyId(json) : null
-    const regValue = newCompanyId
-      ? signRegistration(newCompanyId)
-      : regStep.kind === 'address'
-        ? signRegistration(regStep.companyId, registration.used + regStep.flag)
-        : null
-    if (regValue) res.cookie(REGISTRATION_COOKIE, regValue, privateCookieOptions(req, REGISTRATION_MAX_AGE))
-  }
-  if (contactStep && registeredContact(json)) {
-    res.cookie(REGISTRATION_COOKIE, signRegistration(registration.companyId, registration.used + CONTACT_FLAG), privateCookieOptions(req, REGISTRATION_MAX_AGE))
   }
 
   // PunchOut (#20): only upstream accepting the magic token /api/punchout/enter was
@@ -816,8 +845,115 @@ async function readOrder(orderId, headers) {
   }
 }
 
+/** CART_LIMIT_QUERY's cart with the storefront key and the viewer's Bearer (or another key, no Bearer), or null. */
+async function readCartLimit(cartId, bearer, apiKey = API_KEY) {
+  try {
+    const res = await fetch(UPSTREAM, {
+      method: 'POST',
+      headers: { apikey: apiKey, 'Content-Type': 'application/json', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+      body: JSON.stringify({ query: CART_LIMIT_QUERY, variables: { id: cartId } }),
+      signal: AbortSignal.timeout(10_000),
+    })
+    const json = await res.json()
+    return res.ok ? (json?.data?.cart ?? null) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A placed order above the purchaser's limit set to REQUEST with the order-editor key
+ * (recheckPlacedOrder), tried twice. Never rejects: when both fail the order keeps the status upstream
+ * gave it, and only its hold (last-order cookie flag, heldOrders) keeps it from becoming an order or
+ * being paid, so that is logged as an error to act on.
+ */
+async function setOrderRequest(orderId) {
+  let failure = 'unknown'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(UPSTREAM, {
+        method: 'POST',
+        headers: { apikey: ORDER_EDITOR_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: ORDER_REQUEST_MUTATION, variables: { input: { orderId, status: 'REQUEST' } } }),
+        signal: AbortSignal.timeout(10_000),
+      })
+      const json = await res.json()
+      if (res.ok && !json?.errors?.length) return
+      failure = `status ${res.status}${json?.errors?.length ? ', GraphQL errors' : ''}`
+    } catch (err) {
+      failure = err?.name || 'Error'
+    }
+  }
+  console.error(
+    `[gql-proxy] PURCHASE LIMIT: order ${orderId} is above the purchaser's limit but could not be set to REQUEST (${failure}). It is held from checkout and payment; review it in the back office.`,
+  )
+}
+
 /** Any order, read with the order-editor key: owner checks (proxy order reads, quote acceptance, payment routes) and the PSP webhooks. */
 const editorOrder = (orderId) => (ORDER_EDITOR_API_KEY ? readOrder(orderId, { apikey: ORDER_EDITOR_API_KEY }) : Promise.resolve(null))
+
+// ── Order attachments ───────────────────────────────────────────────────────
+
+const ATTACHMENT_HOSTS = attachmentHosts(process.env.ORDER_ATTACHMENT_HOSTS)
+const attachmentLimiter = createRateLimiter()
+// Uncached and throwing on no answer: an upstream failure is a 502, not "login required".
+const attachmentViewer = freshViewerLookup(fetchUpstreamViewer, { throwOnFailure: true })
+
+/** ORDER_ATTACHMENTS_QUERY's response, read with the order-editor key (no Bearer); throws on failure. */
+async function attachmentOrder(orderId) {
+  if (!ORDER_EDITOR_API_KEY) throw new Error('no order-editor key')
+  const res = await fetch(UPSTREAM, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: ORDER_EDITOR_API_KEY },
+    body: JSON.stringify({ query: ORDER_ATTACHMENTS_QUERY, variables: { orderId } }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  if (!res.ok) throw new Error(`order attachments ${res.status}`)
+  return res.json()
+}
+
+const ATTACHMENT_LANGUAGE = process.env.BOILERPLATE_DEFAULT_LANGUAGE || process.env.VITE_DEFAULT_LANGUAGE || 'NL'
+
+/** A refused download: logged when it has a reason, plain text for a browser tab, JSON otherwise. */
+function refuseAttachment(req, res, where, refusal) {
+  if (refusal.status >= 500 || refusal.reason) console.error(refusalLogLine(where, refusal))
+  res.status(refusal.status).set({ 'Cache-Control': 'private, no-store' })
+  if (isBrowserNavigation(req.get('accept'), req.get('sec-fetch-dest'))) {
+    const lang = typeof req.query.lang === 'string' ? req.query.lang : null
+    const text = refusalText(refusal, lang, ATTACHMENT_LANGUAGE, (l) => getTranslations(l, 'OrderAttachments'))
+    res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }).send(text)
+  } else {
+    res.json({ error: refusal.error })
+  }
+}
+
+/** GET /api/orders/:orderId/attachments/:attachmentId?lang= — streams one attachment to the order's owner. */
+async function orderAttachmentHandler(req, res) {
+  const { orderId, attachmentId } = req.params
+  const where = `${orderId}/${attachmentId}`
+  const hit = attachmentLimiter.hit(clientIp(req), DOWNLOAD_RATE_LIMIT.limit, DOWNLOAD_RATE_LIMIT.windowMs)
+  if (!hit.ok) {
+    res.set('Retry-After', String(hit.retryAfter))
+    return refuseAttachment(req, res, where, { status: 429, error: 'too many downloads' })
+  }
+  // renewSession already swapped in a fresh access token.
+  const bearer = requestBearer(req)
+  const language = typeof req.query.lang === 'string' ? req.query.lang : null
+  const file = await authorizeDownload(
+    { orderId, attachmentId, language, bearer },
+    { verifiedViewer: attachmentViewer, fetchOrder: attachmentOrder, hosts: ATTACHMENT_HOSTS },
+  )
+  if ('error' in file) return refuseAttachment(req, res, where, file)
+  const fetched = await fetchAttachment(file.url, ATTACHMENT_HOSTS, { idToken: bearer })
+  if ('error' in fetched) return refuseAttachment(req, res, where, fetched)
+  res.status(200).set(downloadHeaders(file, fetched, attachmentId))
+  try {
+    await pipeline(Readable.fromWeb(fetched.body), res)
+  } catch (e) {
+    if (!isClientAbort(e)) console.error(`[api/orders/attachments] ${where}: stream failed`, errorSummary(e))
+    res.destroy()
+  }
+}
 
 // Unsigned MSP notifications per IP and per order (src/server/payments.js); its own map, so a
 // flood of made-up keys can't evict the form limits.
@@ -830,6 +966,68 @@ function requestOrder(req, orderId) {
     getViewer: () => verifiedViewer(requestBearer(req)),
     fetchOrder: editorOrder,
   })
+}
+
+// ── Contact logins (PWP-1106) ───────────────────────────────────────────────
+
+/** One GraphQL call upstream with `apikey` (and `bearer` when given). Throws on a transport failure or a non-2xx answer. */
+const upstreamCall = (apikey, bearer) => async (query, variables) => {
+  const res = await fetch(UPSTREAM, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey, ...(bearer && { Authorization: `Bearer ${bearer}` }) },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  if (!res.ok) throw new Error(`upstream ${res.status}`)
+  return res.json()
+}
+
+const SHOP_LANGUAGES = (process.env.VITE_LOCALES || 'nl,en').split(',').map((l) => l.trim().toLowerCase()).filter(Boolean)
+
+/**
+ * Authorization settings: a manager creates (POST) or removes (DELETE) a contact's login.
+ * Body { companyId, contactId, language? }. Checks and tests: src/server/contactLogin.js.
+ */
+function contactLoginRoute(action) {
+  return async (req, res) => {
+    if (!isSameOriginJson(req)) return res.status(403).json({ error: 'cross-origin request refused' })
+    if (!ORDER_EDITOR_API_KEY) return res.status(503).json({ error: 'not configured' })
+    const result = await contactLogin(action, req.body, {
+      // Uncached: a manager demoted a minute ago must not still run the elevated mutations.
+      viewer: await freshVerifiedViewer(requestBearer(req)),
+      editor: upstreamCall(ORDER_EDITOR_API_KEY),
+      storefront: upstreamCall(API_KEY),
+      languages: SHOP_LANGUAGES,
+    })
+    res.status(result.status).json(result.body)
+  }
+}
+
+// ── Self-registration (PWP-1151) ────────────────────────────────────────────
+
+/**
+ * RegisterForm onRegisterSubmit: the whole registration in one request, run server-side (a contact
+ * with the order-editor key); the new session goes into the httpOnly cookies, never to the browser.
+ * Checks and tests: src/server/register.js.
+ */
+async function registerRoute(req, res) {
+  if (!isSameOriginJson(req)) return res.status(403).json({ error: 'cross-origin request refused' })
+  // Guests only: a signed-in visitor registering would silently switch accounts.
+  if (requestBearer(req)) return res.status(409).json({ error: 'You are already signed in' })
+  // register() validates first, then refuses a contact without the editor key, then hits the limits.
+  const result = await register(req.body, {
+    editor: ORDER_EDITOR_API_KEY ? upstreamCall(ORDER_EDITOR_API_KEY) : undefined,
+    storefront: (bearer) => upstreamCall(API_KEY, bearer),
+    languages: SHOP_LANGUAGES,
+    limited: () => registrationLimited(clientIp(req)),
+  })
+  if (result.retryAfter) res.set('Retry-After', String(result.retryAfter))
+  if (result.session) {
+    setSessionCookies(req, res, result.session)
+    // A new account ends any punchout session in this browser, as any other sign-in does.
+    for (const name of [PUNCHOUT_COOKIE, PUNCHOUT_FLAG_COOKIE, PUNCHOUT_PENDING_COOKIE]) res.clearCookie(name, { path: '/' })
+  }
+  res.status(result.status).json(result.body)
 }
 
 /** Where the PSP sends the payer back (payments.js paymentSiteUrl); null in production without VITE_SITE_URL. */
@@ -872,6 +1070,11 @@ function createPaymentRoute({ slug, isEnabled, getProvider }) {
       return
     }
     const order = await requestOrder(req, orderId)
+    // Placed above the purchaser's limit (PWP-1105): it may only stay a quote request, never be paid.
+    if (order && heldForLimit(orderId, parseCookies(req.headers.cookie || '')[LAST_ORDER_COOKIE])) {
+      res.status(409).json({ error: 'order is above your authorization limit' })
+      return
+    }
     const charge = chargeFor(order, process.env.VITE_CURRENCY_CODE || 'EUR')
     if (charge.error) {
       res.status(order ? 409 : 403).json({ error: charge.error })
@@ -902,12 +1105,34 @@ async function createServer() {
   const app = express()
   app.disable('x-powered-by')
 
-  // CSP, framing, nosniff, referrer policy and HSTS on every response, SSR and API (#9).
+  // CSP, framing, nosniff, referrer policy and HSTS on every response, SSR and API (#9). The CSP
+  // carries a fresh nonce per response (PWP-1153); the SSR catch-all puts it on the page's scripts.
   const SECURITY_HEADERS = securityHeaders(process.env, isProd)
+  const CSP_MODE = cspMode(process.env)
   app.use((req, res, next) => {
+    res.locals.cspNonce = newNonce()
     res.set(SECURITY_HEADERS)
+    res.set(cspHeaders(res.locals.cspNonce, CSP_MODE, process.env, isProd))
     next()
   })
+
+  // CSP violation reports (src/server/cspReport.js): logged once per kind an hour, page path only.
+  const logViolation = createViolationLog((line) => console.warn(line))
+  app.post(
+    '/api/csp-report',
+    express.text({ type: () => true, limit: '16kb' }),
+    (req, res) => {
+      const hit = formLimiter.hit(`csp:${clientIp(req)}`, 30, 60_000)
+      if (hit.ok && typeof req.body === 'string') {
+        try {
+          for (const v of parseCspReports(JSON.parse(req.body))) logViolation(v)
+        } catch {
+          // Not JSON: nothing to log.
+        }
+      }
+      res.status(204).end()
+    },
+  )
 
   // Basic-auth gate for /tracker and /api/tracker*; first so nothing else serves them.
   app.use(trackerGate)
@@ -929,13 +1154,13 @@ async function createServer() {
   })
 
   // DELETE: logout. Also clears what the session left in this browser: the last order it
-  // placed (which unlocks that order's thank-you page and payment), the company it just
-  // registered and the punchout session (#20), so the next person on a shared browser
-  // inherits none of it. `?keep=punchout-pending` (magic-login, right before its token
-  // exchange) spares only the pending punchout entry that exchange activates.
+  // placed (which unlocks that order's thank-you page and payment) and the punchout
+  // session (#20), so the next person on a shared browser inherits none of it.
+  // `?keep=punchout-pending` (magic-login, right before its token exchange) spares only the
+  // pending punchout entry that exchange activates.
   app.delete('/api/auth/session', (req, res) => {
     if (!isSameOrigin(req)) return refuse(res, 403, 'Cross-origin request refused')
-    const names = [ACCESS_COOKIE, REFRESH_COOKIE, LAST_ORDER_COOKIE, REGISTRATION_COOKIE, PUNCHOUT_COOKIE, PUNCHOUT_FLAG_COOKIE]
+    const names = [ACCESS_COOKIE, REFRESH_COOKIE, LAST_ORDER_COOKIE, PUNCHOUT_COOKIE, PUNCHOUT_FLAG_COOKIE]
     if (req.query.keep !== 'punchout-pending') names.push(PUNCHOUT_PENDING_COOKIE)
     for (const name of names) res.clearCookie(name, { path: '/' })
     res.status(204).end()
@@ -1136,6 +1361,15 @@ async function createServer() {
       }
       const id = req.body && req.body.id ? String(req.body.id) : ''
       try {
+        // An order held above a purchaser's limit (PWP-1105) is never finalized by a payment: logged,
+        // left for the back office.
+        const status = await getMollieProvider().getPaymentStatus(id)
+        const orderId = status.ok ? idOf(status.orderId) : null
+        if (orderId && heldForLimit(orderId, undefined)) {
+          console.error(`[mollie] PURCHASE LIMIT: webhook for held order ${orderId} not processed; review it in the back office.`)
+          res.status(200).end()
+          return
+        }
         const result = await getMollieProvider().handleWebhook(id)
         if (!result.ok) {
           console.warn(
@@ -1393,7 +1627,9 @@ async function createServer() {
       res.clearCookie(PUNCHOUT_FLAG_COOKIE, { path: '/' })
     }
     // This page auto-posts the cart to the buyer's procurement system, so no form-action limit.
+    // In CSP_MODE=report-only the nonce policy would report its <body onload> and form post.
     res.set('Content-Security-Policy', transferPolicy(process.env, isProd))
+    res.removeHeader('Content-Security-Policy-Report-Only')
     res.status(200).type('text/html; charset=utf-8').send(html)
   })
 
@@ -1411,12 +1647,20 @@ async function createServer() {
   // we need to store. With `fetch` we get the response as a buffer for free.
   app.use('/api/graphql', rateLimitProxy)
 
+  // Order attachments, for the order's verified owner only (src/server/orderAttachments.js).
+  app.get('/api/orders/:orderId/attachments/:attachmentId', orderAttachmentHandler)
+
   // Quoted-price products are collected client-side and sent from here, so
   // SMTP credentials stay server-side.
   app.post('/api/price-request', express.json({ limit: '64kb' }), priceRequestHandler)
 
   // CMS contact-form block; recipient is CONTACT_TO_EMAIL only.
   app.post('/api/contact', express.json({ limit: '16kb' }), contactHandler)
+
+  // Authorization settings: create (POST) or remove (DELETE) a contact's login (PWP-1106).
+  app.post('/api/register', express.json({ limit: '16kb' }), registerRoute)
+  app.post('/api/account/contact-login', express.json({ limit: '8kb' }), contactLoginRoute('create'))
+  app.delete('/api/account/contact-login', express.json({ limit: '8kb' }), contactLoginRoute('delete'))
 
   app.post('/api/graphql', graphqlCachedHandler())
 
@@ -1491,6 +1735,8 @@ async function createServer() {
         index: false,
       }),
     )
+    // express.static skips dot-folders: domain verification files (Apple Pay) live in public/.well-known.
+    app.use('/.well-known', express.static(path.resolve(__dirname, 'dist/client/.well-known'), { index: false }))
     templateProd = fs.readFileSync(
       path.resolve(__dirname, 'dist/client/index.html'),
       'utf-8',
@@ -1617,8 +1863,9 @@ async function createServer() {
       // loaders can fetch personalized/preview content server-side.
       const prepr = resolvePreprRequest(req)
       const cookies = parseCookies(cookieHeader)
-      // A blank session cookie is no session: SSR then renders as a guest.
-      if (!cookies[ACCESS_COOKIE]?.trim()) delete cookies[ACCESS_COOKIE]
+      // A blank, malformed or expired session cookie (renewSession could not renew it) is no
+      // session: SSR then renders as a guest.
+      if (!isSessionToken(cookies[ACCESS_COOKIE]?.trim())) delete cookies[ACCESS_COOKIE]
       const cmsPreview = isCmsPreviewActive(cookies)
       const ssrContext = {
         cookieHeader,
@@ -1645,7 +1892,10 @@ async function createServer() {
         res.cookie(c.name, c.value, c.options || {})
       }
 
-      const stateScript = `<script>window.__INITIAL_STATE__=${serializeState(
+      // The response's CSP nonce goes on our own scripts only: the template, the state script and
+      // the app's head tags. Never on result.html, where it would let injected markup run.
+      const nonce = res.locals.cspNonce
+      const stateScript = `<script nonce="${nonce}">window.__INITIAL_STATE__=${serializeState(
         result.initialState,
       )}</script>`
 
@@ -1653,12 +1903,13 @@ async function createServer() {
         ? `<style data-ssr-inline>${devInlineStyles}</style>`
         : ''
 
-      const html = template
-        .replace('<!--ssr-html-attrs-->', result.htmlAttrs || '')
-        .replace('<!--ssr-body-attrs-->', result.bodyAttrs || '')
-        .replace('<!--ssr-head-->', `${devStyleTag}${result.headTags || ''}`)
-        .replace('<!--ssr-outlet-->', result.html)
-        .replace('<!--ssr-state-->', stateScript)
+      // Function replacers: a string one would expand `$&`, `$'`, `` $` `` in rendered content.
+      const html = withNonce(template, nonce)
+        .replace('<!--ssr-html-attrs-->', () => result.htmlAttrs || '')
+        .replace('<!--ssr-body-attrs-->', () => result.bodyAttrs || '')
+        .replace('<!--ssr-head-->', () => `${devStyleTag}${withNonce(result.headTags || '', nonce)}`)
+        .replace('<!--ssr-outlet-->', () => result.html)
+        .replace('<!--ssr-state-->', () => stateScript)
 
       res
         .status(result.status)

@@ -7,7 +7,10 @@ import {
 } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useLanguageStore } from '@/stores/language'
-import { DEFAULT_LANGUAGE, PREFIXED_LANGUAGES, localizeHref } from '@/lib/config'
+import { DEFAULT_LANGUAGE, PREFIXED_LANGUAGES, localizeHref, portalMode } from '@/lib/config'
+import { closedPortalBlocks, parsePublicPaths } from '@/lib/catalog/closedPortal'
+
+const PORTAL_PUBLIC_PATHS = parsePublicPaths(import.meta.env.VITE_PORTAL_PUBLIC_PATHS)
 
 // Regex segment of all non-default supported languages, lowercased.
 // Update this list when adding languages — keep in sync with SUPPORTED_LANGUAGES in @/lib/config.
@@ -59,6 +62,7 @@ function buildRoutes() {
         // Category & Search — hybrid SSR
         { path: 'category/:id/:slug', name: 'category', meta: { ssrKey: 'category' }, component: () => import('@/views/CategoryView.vue') },
         { path: 'search/:term*', name: 'search', meta: { ssrKey: 'search' }, component: () => import('@/views/SearchView.vue') },
+        { path: 'brand/:name', name: 'brand', meta: { ssrKey: 'brand' }, component: () => import('@/views/BrandView.vue') },
 
         // Cluster — hybrid SSR
         { path: 'cluster/:clusterId/:slug', name: 'cluster', meta: { ssrKey: 'cluster' }, component: () => import('@/views/ClusterView.vue') },
@@ -180,6 +184,16 @@ function registerGuards(router: Router): void {
     const urlLang = (to.params.lang as string | undefined)?.toUpperCase()
     if (urlLang && language.language !== urlLang) {
       language.setLanguage(urlLang)
+    }
+
+    // Closed shop: only the public pages for a visitor without a session (the tracker has its own gate).
+    // `pageGatePass`: SSR saw a session cookie (its viewer lookup may have failed) or a CMS preview.
+    // What a page shows is decided on the verified viewer (ssrPrefetch, the GraphQL proxy).
+    if (portalMode === 'closed' && to.name !== 'tracker') {
+      const auth = useAuthStore()
+      if (closedPortalBlocks(to.path, urlLang, auth.hasSession || auth.pageGatePass, PORTAL_PUBLIC_PATHS)) {
+        return { path: localizeHref('/login', urlLang ?? language.language), query: { redirect: to.fullPath } }
+      }
     }
 
     // Auth gate for protected routes — preserves the original redirect behavior

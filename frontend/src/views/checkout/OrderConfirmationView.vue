@@ -524,11 +524,17 @@ async function recheckStatus() {
 // non-PSP completion path: if a manager paid a requester's authorization cart
 // by card, their own cart was parked in `manager_cart` — restore it instead of
 // clearing, else it's orphaned. setCart(null) when nothing was parked == clear.
-watch(paymentState, (s) => {
-  if (!isPspReturn.value || cartCleared) return;
+// Waits for the cart load on a direct visit, or that load would put the paid cart back afterwards.
+watch([paymentState, () => cartStore.loaded], ([s, loaded]) => {
+  if (!isPspReturn.value || cartCleared || !loaded) return;
   if (s === "success") {
     cartCleared = true;
-    cartStore.setCart(restoreManagerCart());
+    const parked = restoreManagerCart();
+    // The order is fetched before paymentState settles. A loaded cart other than the paid one is newer: keep it.
+    const paidCartId = order.value?.cartId;
+    const currentCartId = cartStore.cart?.cartId;
+    if (paidCartId && currentCartId && currentCartId !== paidCartId) return;
+    cartStore.setCart(parked);
   }
 });
 

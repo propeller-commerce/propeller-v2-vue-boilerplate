@@ -1,6 +1,7 @@
 {
   "ASC": "Oplopend",
   "COMPANY": "Bedrijf",
+  "COMPANY_NAME": "Bedrijfsnaam",
   "CREATED_AT": "Aanmaakdatum",
   "DESC": "Aflopend",
   "ID": "ID",
@@ -12,6 +13,7 @@
   "colDate": "Datum",
   "colId": "ID",
   "colPrice": "Prijs",
+  "colSortInput": "Sorteren op",
   "colStatus": "Status",
   "colTerm": "Zoekterm",
   "colTotal": "Totaal",

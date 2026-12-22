@@ -5,6 +5,268 @@ All notable changes to the propeller-vue boilerplate are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.0] - 2026-12-22
+
+### Dependencies
+
+- `@propeller-commerce/propeller-sdk-v2` ^0.21.0 (PWP-1165): the storefront queries and types follow the production API of
+  December 2026. Code of your own that uses the SDK: see the breaking changes in its CHANGELOG.
+
+### Security
+
+- **Nonce-based Content Security Policy** (PWP-1153). Every response gets a fresh 128-bit nonce; `script-src`
+  is `'nonce-…' 'strict-dynamic'` (with `https:` and `'unsafe-inline'` only as fallbacks that nonce-capable
+  browsers ignore), plus `object-src 'none'`. The server puts the nonce on the template's scripts and module
+  preloads, the `__INITIAL_STATE__` script and the app's head scripts (the Prepr snippet), never on rendered
+  page content; `'strict-dynamic'` trusts what they load (gtag, GTM, reCAPTCHA). HTML injected into a page,
+  such as an `<img onerror>` in CMS text, no longer runs. Violations are reported to the new `/api/csp-report`
+  (rate-limited, logged once per kind, page path only). `CSP_MODE=report-only` keeps the previous policy
+  enforced and only reports the new one. The punchout transfer page keeps its own policy (it submits from
+  `<body onload>`). README: Content Security Policy.
+- **CSP review fixes** (PWP-1153). The GTM loader carries the page nonce, so GTM passes it on to Custom HTML
+  tags. `media-src 'self' https:` lets product videos from a media host play. The violation log dedups per
+  kind (not per page) for an hour and counts what it drops past the cap instead of going silent, and strips
+  control characters from reports. Rendered HTML containing `$&` or `` $` `` is spliced into the page as is.
+  `withNonce` no longer mistakes `data-nonce=` or `?nonce=` for a nonce. The punchout transfer page sends no
+  report-only policy. README: corrected the advice on adding inline scripts.
+- **Self-registration runs on the server** (PWP-1151). The register page posts the form once to the
+  new `/api/register` route instead of running `companyCreate`, `contactRegister` and
+  `companyAddressCreate` from the browser through `/api/graphql`. The route takes only allowlisted
+  fields, keeps the registration rate limits (`REGISTRATION_LIMIT_PER_IP`, `REGISTRATION_LIMIT_TOTAL`,
+  now counting every registration, customers included), runs the steps with the order-editor key,
+  signs the new account in and sets the httpOnly session cookies itself: no access or refresh token
+  reaches the browser. When a step fails, the contact and company created before it are deleted, so
+  no half-registered company is left and the visitor can retry with the same email. The proxy
+  refuses `companyCreate` from anyone and `contactRegister` and `companyAddressCreate` from guests,
+  whatever the cookies. The signed `propeller_registration` cookie and its pinned SDK document hashes
+  are gone. Needs vue-ui with `RegisterForm` `onRegisterSubmit`.
+- **Self-registration review fixes** (PWP-1151). A failed registration also deletes the new login
+  (`contactDeleteAccount` / `customerDeleteAccount`), and a contact the API created without returning
+  its id (found among the new company's contacts), so the email can be used again. A customer registers
+  without the order-editor key. Only valid posts count against the registration limits. Signing up ends
+  any punchout session, registers in the shop's language, and no longer reports a failure when the
+  account was created but its profile could not be read (the account page loads instead). The proxy
+  also refuses `customerRegister` from anyone and `customerAddressCreate` from guests.
+
+### Added
+
+- **The cart shows its promotions** (PWP-1156). A cart line that a promotion discounted shows a
+  "Promotion" badge with its name, the discount per piece and the line total before it; the cart summary
+  names the promotions behind the order-total discount under "Discount". New labels in `CartItem`
+  (`promotion`, `promotionDiscountPerPiece`, `originalPrice`) and `CartSummary` (`appliedPromotions`), en and nl.
+  Needs `@propeller-commerce/propeller-v2-vue-ui` with the cart promotions.
+
+- **An authorization manager can give a company contact a webshop login, or remove one** (PWP-1106,
+  plugin parity). Contacts that come from the ERP often have no login. On Account → Authorization settings,
+  a row without a login gets "Create login" and other contacts' rows get "Remove login", with a
+  confirmation; neither appears on the manager's own row. The new route `/api/account/contact-login`
+  (POST create, DELETE remove) runs `contactCreateAccount` / `contactDeleteAccount`, which the backend
+  allows only under the order-editor key. Before it uses that key, the route checks that the verified
+  viewer is an authorization manager of the company and that the contact belongs to that company. Only
+  the contact id is read back: the create response also carries a session for the contact. A new login
+  gets a random password nobody sees, and the contact gets the password-reset mail to set their own,
+  in their own language when the shop has it. A contact who is also in a company the manager does not
+  manage is refused: a login opens every company of the contact. The route checks the manager role
+  upstream on each call (not from the 5-minute viewer cache), and a create whose answer is lost after
+  the account was made still sends the mail.
+  Needs `@propeller-commerce/propeller-v2-vue-ui` with `onContactLoginCreate` / `onContactLoginDelete`
+  on `PurchaseAuthorizationConfigurator`. New labels in `PurchaseAuthorizationConfigurator`.
+- **Order history sorting.** The orders, quotes and quote-requests pages offer the sort controls (date,
+  total, status, both directions), and the sort is kept in the URL with the other filters (`sort`, `dir`), so
+  it survives a reload and returning from an order.
+- **Bundles on cluster pages.** A cluster page shows the combo deals of the selected variant, like the
+  product page, and follows the variant when the shopper picks other options.
+- **Closed shops are closed.** With `VITE_PORTAL_MODE=closed`, the router sends a visitor who is not logged in
+  to `/login?redirect=<page>` (a 302 on the server render), and login returns there. Login, register, password
+  reset and magic login stay open, plus any paths in `VITE_PORTAL_PUBLIC_PATHS`. `/api/graphql` refuses catalog
+  queries from anyone the API does not know, the server sends no catalog data to such a viewer, and logout goes
+  to the login page.
+- **Closed shops: no catalog parts in the header for visitors.** Search, cart and the categories menu are
+  hidden until the visitor logs in, so the login and register pages send no refused requests.
+- **Closed shops: tighter gate, menu for buyers.** `/api/graphql` answers a visitor the API does not know only
+  for sign-in, registration and password reset (an allowlist of root fields, mutations included), refused with
+  `401 UNAUTHENTICATED`. A signed-in buyer gets the server-rendered menu again, and logout drops it.
+- **Brand pages.** `/brand/<name>` (and `/en/brand/<name>`) lists every product whose manufacturer is
+  exactly `<name>`: server-rendered first page (route `brand`, `ssrKey: 'brand'`, loader `prefetchBrand`),
+  filters, sort and paging as on the search page, heading `Brand "<name>"`, and an empty state for a brand
+  without products. The product page shows "Brand: <name>" below the product info, linked to its brand page.
+  Brand URLs come from `configuration.urls.getBrandUrl(name, language)` (`/brand/` +
+  `encodeURIComponent(name)`). The server `fetchSearch` takes a `manufacturers` option; brand listings are
+  cached under their own key and the `brand` tag. New labels `SearchPage.brandTitle`, `brandNoResults`,
+  `brandTryOther`, `brandSeoTitle` and `ProductDetail.brand`; tracking page and source type `brand`. No brand
+  sitemap: the API has no brand list, so it would need a full catalog scan.
+- **An unknown brand answers 404.** `prefetchBrand` sets `ctx.status = 404` when the brand has no products
+  and no filters are set; the page still renders the heading and empty state. A blank name is a 404 with a
+  plain not-found box instead of `Brand ""`. No HTML is cached by URL; the empty listing ages out of the SSR
+  data cache with its TTL. Brand page views carry a stable `entity_id` (FNV-1a of the name), so the tracker
+  dashboard counts each brand on its own row. Names with `$&`-style sequences render literally.
+- **Recently viewed on the product and cluster pages.** Product and cluster pages record the view in the
+  browser (`localStorage` `propeller_recently_viewed`, newest first, at most 12, a revisit moves to the
+  front), and show a "Recently viewed" slider below the cross-sells with the earlier items, never the
+  current one, priced for the signed-in user and company. A new visitor sees no strip and no query is sent.
+  New label namespace `RecentlyViewed` (en, nl). Needs vue-ui's `RecentlyViewed`.
+- **Order attachments can be downloaded.** The order details page lists the files the back office
+  attached to the order (invoices, delivery notes) with vue-ui's `OrderAttachments`, below the
+  shipments. Each download goes through `GET /api/orders/:orderId/attachments/:attachmentId?lang=`
+  (`src/server/orderAttachments.js`), which verifies the session's Bearer, reads the order's
+  attachments with the order-editor key, refuses anyone but the order's owner (401 anonymous, 403
+  another account or a draft, 404 an unknown attachment), and streams the file with
+  `Content-Disposition: attachment` and its MIME type. Only https files under
+  `ORDER_ATTACHMENT_HOSTS` (default: Propeller's attachment buckets) are fetched, redirects are
+  re-checked against that list, and files over 25 MB are refused. The attachment bucket is private, so
+  the caller's own session token goes along as Firebase Storage auth, to
+  `firebasestorage.googleapis.com` only. A refused download opened in the browser shows a one-line
+  plain-text error in the page language (`?lang=`, else the shop default, else English; new label
+  `OrderAttachments.downloadFailed`, en and nl) (API callers still get JSON); a GraphQL error reading the order answers 502, not
+  403. Every 5xx refusal is logged with its reason (`[api/orders/attachments] <order>/<attachment>:
+  <error> (<reason>)`, as in Next and Nuxt), so a file outside `ORDER_ATTACHMENT_HOSTS` shows up in
+  the log. An encoded upstream body is sent without its `Content-Length`. New labels
+  `OrderAttachments.*` (en, nl). Needs vue-ui with `OrderAttachments`.
+
+### Fixed
+
+- **The checkout no longer sends a delivery date that has passed** (PWP-1166). With one payment method and one carrier the
+  checkout fills in the payment and delivery step itself, with the date saved on the cart. On an older cart that date can be
+  in the past; the API refused it and the step stayed open. It now takes the first available day. Needs
+  `@propeller-commerce/propeller-v2-vue-ui` with the same fix for the date field.
+- **Ready for SDK 0.21** (PWP-1165). The server runs the order reads (`orders`, `order`, the order and quote PDF) and an
+  authorization manager's `contactRegister` only as the SDK's own documents, checked by hash. SDK 0.21 changed those
+  documents, so the order pages were refused with it. It now accepts the documents of SDK 0.21 and of 0.19. The order
+  list can also be sorted by company name (label `COMPANY_NAME` in `OrderList`). A shop that upgrades to SDK 0.21 needs
+  this change first.
+- **Product and cluster pages load for visitors who are not logged in** (PWP-1162). The shop asked for them
+  with the channel's guest account as `userId`, which the API now refuses for a storefront key ("Unauthorized
+  use of userId"). A guest's product and cluster request no longer names a user; the API applies the guest
+  account's order lists by itself. Listings still name it, which the API accepts.
+
+- **A language switch drops the listing's attribute filters** (PWP-1159). Filter values are per
+  language, so a value ticked in NL ("Op wand") kept filtering the EN listing, which showed the Dutch
+  chip and "No products found". Switching language now leaves out the attribute filters and the page
+  number; sort, price range and availability stay.
+
+- **Order attachment downloads, after review** (PWP-1101). A file still streaming after 60 s was cut
+  off after its 200: the timeout now covers only the wait for the file host's answer, and a body that
+  sends nothing for 60 s is stopped. Downloads are rate-limited per IP (30 a minute, 429 with
+  `Retry-After`). The download's login check is the uncached identity lookup that throws on no
+  answer (`freshViewerLookup(…, { throwOnFailure: true })`): a failed lookup answers 502 with a logged
+  reason instead of 401. With GraphQL errors in the order query, a refusal that may come from a
+  nulled field (owner, status, the attachment) is 502, not 403 / 404. An order id beyond the GraphQL
+  Int range is 404. A download the visitor cancels is no longer logged as "stream failed". The error
+  page gives the reason in the page language: new labels `OrderAttachments.error401`, `error403`,
+  `error404`, `error429`, `error502` (temporary failures), `errorTooLarge` and `errorSource` (a file
+  the shop can't deliver).
+  The order details page lists up to 100 attachments, not 12, once the app runs the SDK whose `order`
+  document asks for them: the order-read allowlist accepts that document and, until every app has it,
+  the previous one.
+- **Closed shops: review fixes** (PWP-1094). The home page, CMS pages and the blog render only for a
+  Contact or Customer the API verifies, or a verified CMS preview; any other request goes to the
+  login page. SSR treats the bare `User` a forged or expired token resolves to as a guest, so a
+  forged `access_token` no longer signs anyone in. The page gate lets a live session cookie (or, on
+  the server, a CMS preview) through even when the viewer lookup fails, so a passing upstream error
+  no longer sends a signed-in buyer to the login page; an access token `renewSession` could not
+  renew counts as none. The first page after a server render is no longer re-checked in the
+  browser. Every logout (inactivity, a dead session, another tab) now drops a closed shop's menu,
+  not only the header button. `/.well-known/` files are served (`express.static` skipped the
+  dot-folder). `VITE_PORTAL_PUBLIC_PATHS` entries with non-ASCII characters now match their
+  percent-encoded URLs.
+- **Closed shops: gate follow-ups** (PWP-1094). The page gate's "SSR saw a session cookie or a CMS
+  preview" flag is separate from `hasSession`, so a cookie whose viewer lookup failed (or a forged one)
+  no longer half signs anyone in (provider `isAuthenticated`, the selected company); it is serialized,
+  so links inside a CMS preview stay in the preview, and dropped on logout. A CMS page whose viewer
+  lookup gets no answer (upstream down, not a refused token) renders without its content as a 503
+  instead of sending a signed-in buyer to the login page and back. SSR loaders write to their own
+  request's stores: after an `await` the global active Pinia could belong to a concurrent render. A
+  token upstream refuses with a 401 (the SDK reports it as "GraphQL request failed: HTTP 401 …") is
+  a refusal, so that visitor goes to login, not to a 503; and a failed lookup no longer clears the
+  buyer's selected company.
+- **Brand page review fixes** (PWP-1095). A brand, category or search link carrying a tracking
+  parameter (`utm_*`, `gclid`) or any other non-JSON query value no longer server-renders "No products
+  found": the SSR prefetch parses filters with the views' own `parseFiltersFromQuery` instead of turning
+  every unknown parameter into a TEXT filter. Each brand's `view_item_list` carries its own list id
+  (`brandEntityId`, case-folded as the `manufacturers` filter ignores case), so a second brand viewed within 30 seconds is no longer dropped as a duplicate and
+  GA4 gets a per-brand `item_list_id` and `entity_id`. The product page links the manufacturer as
+  stored, untrimmed, and the brand page lists that exact name (the API's `manufacturers` filter does not
+  ignore surrounding spaces), so a manufacturer with a leading or trailing space no longer gets a
+  "Brand: X" link to a 404; the heading and title show the name trimmed. An unknown brand answers 404
+  also with a price range from a guest who may not see prices (the listing ignores it): the server's
+  verdict on what it sent upstream rides in the SSR seed, and the brand's empty state follows it on that
+  URL, so the server HTML and hydration agree whatever auth state the browser holds; on another URL
+  (Back, Forward) such a price range still counts as no filter. The brand SSR cache key includes the
+  search term.
+- **Stock filter and account dashboard follow-ups** (PWP-1107):
+  - `?availability=in-stock:N` caps N at 99999. A larger N (past the API's Int range) failed the product
+    query.
+  - Search (SSR and CSR views): a filter that leaves no results keeps the filter panel and the toolbar
+    chips, and the grid shows "No products found". It used to show the no-results page for the term with no
+    way to undo the filter.
+  - Search analytics: the `search` event's dedupe key carries the price range and the stock filter,
+    `filters_active` counts an active price range and stock filter, and the events fire only for a response
+    that belongs to the current filters and page. A page change (or a filter change off page 1) used to send
+    the previous response's `results_count` and items under the new key, and the right event was then
+    dropped as a duplicate.
+  - Order statuses `VALIDATED` and `ORDER` (the latest-orders card's defaults) have en/nl labels, and the
+    Dutch card title is "Laatste bestellingen" (was "Lopende bestellingen", "ongoing orders").
+  - The filter panel showing a reloaded or shared stock filter comes with the vue-ui `GridFilters` fix.
+- **Order filters: the sort control's label and malformed URL dates** (PWP-1103). The orders, quotes and
+  quote-requests filters label the sort controls "Sort by" / "Sorteren op" (new `OrderList` label
+  `colSortInput`) instead of the raw "SortInput". A `dateFrom` / `dateTo` in the URL that is not a real
+  `YYYY-MM-DD` date is ignored instead of breaking the order list.
+
+- **An over-limit purchaser can no longer check out or accept a quote above the limit.** Opening `/checkout`
+  directly sends them back to the cart (where "Send for authorization" is offered). For a contact with a
+  PURCHASER limit, `/api/graphql` answers 403 to: `cartProcess` with any status but `REQUEST` when the cart
+  (read with their own session: company, `total.totalNet`, `purchaseAuthorizationRequired`) is above the limit;
+  `orderSetStatus` to anything but `REQUEST` for an order this browser processed as a quote request above the
+  limit (flagged in the signed last-order cookie); and quote acceptance (`orderSetStatus` to NEW) when the
+  quote's `total.net` is above the limit for its company. A cart the API marks
+  `purchaseAuthorizationRequired: false` passes; an unreadable cart or quote is refused. A document with
+  `cartProcess` next to other fields is refused for everyone. The total incl. VAT is
+  compared, also with a core-ui that reads `totalGross`, and a 0 limit authorizes nothing. New label
+  `QuoteActions.overLimitMessage`.
+- **The purchase-limit check can no longer be stepped around** (PWP-1105). `/api/graphql` refuses
+  `cartValidateAndProcess`, which placed an order past the check, every order and tender mutation the
+  shop never sends (`orderCreate`, `orderUpdate`, `orderItemCreate`, `orderItemUpdate`,
+  `orderRevisionRestore`, `tenderStart`, `tenderProcess` and the rest, all but `orderSetStatus`), and
+  every order-status mutation. Every `cartProcess` reads the cart first, now with its `contactId`: a
+  contact's cart is processed only with that contact's own session (in any of its companies), a
+  company's cart without a contact only by a contact of that company, so leaving the session out (or
+  using another account) no longer skips the limit. A cart the shopper's own session can't read goes
+  on only for a guest or customer, and only when the order-editor key shows it belongs to no contact
+  and no company. A cart id or status left to a variable's declared
+  default is refused instead of skipping the check. An order processed as an over-limit quote request stays one whoever sends the
+  status change, signed in or not. The check asks the API who the viewer is each time it needs to (no
+  cache); a failed lookup refuses instead of counting as "no limit", as does an error that may hide
+  the limits (only one on the contact's company list is tolerated). Every other viewer lookup keeps a
+  viewer that came back despite errors on its sub-fields, so a signed-in user is never made anonymous
+  by one. A token the API doesn't accept is no viewer; a 401 for the API key or an unreadable answer
+  is a failed lookup. A quote without a company is measured against the contact's default company,
+  and one without a total counts as over. A purchaser's `cartProcess` runs only as the SDK's own
+  document, and the order it places is held from the moment its id is known while it is read back
+  with the order-editor key: when it came out above the limit (for a cart the API approved above the
+  limit: above that cart's own total by more than five cents) or can't be read, it is set to
+  `REQUEST` (tried twice, logged when it fails) and stays held, so the checkout can't make it an
+  order; otherwise the hold is lifted. The payment routes refuse a held order, and a payment
+  notification for one is logged and not processed. The server's record of held orders is the
+  authority (the last-order cookie's flag only mirrors it) and keeps a hold 30 days; it lives in the
+  process, so a shop on several instances needs a shared store for it. The refusals now say which
+  case it is: an order above the limit, a quote above the limit, or a checkout that couldn't be
+  checked.
+- **A category page states its number of products** on first load. `itemsFound` started at 0 and was only
+  filled by the route watcher, so the grid toolbar's count never showed on a direct visit. It is now seeded
+  from the server data, as the search page already was.
+- **Opening `/checkout` directly works.** A reload, link or bookmark to the checkout bounced to `/cart`: the
+  checkout checked for items on mount, before the client entry had loaded the cart. The cart store now has
+  a `loaded` flag; the checkout shows a loading state until it is set and decides "empty" only then. The
+  thank-you page of a card payment also waits for it before clearing the cart, so a late cart load can no
+  longer put the paid cart back.
+- **The thank-you page clears only the cart that was paid.** When the cart that loads is a different,
+  newer one (the paid cart is already gone on the server), it is kept; a parked manager cart is still
+  dropped. (PWP-1115)
+- **An add to cart made while the cart loads is kept.** The client entry's late cart load no longer
+  overwrites a cart written in the meantime (an early add, a company switch), and it settles the
+  checkout's loading state even if the load throws. (PWP-1115)
+- The checkout's loading state is announced to screen readers. (PWP-1115)
+
 ## [1.24.4] - 2026-12-22
 
 ### Security

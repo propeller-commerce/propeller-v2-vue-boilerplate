@@ -53,6 +53,14 @@
       <!-- Shipments -->
       <OrderShipments :order="order" :labels="orderShipmentsLabels" />
 
+      <!-- Attachments, downloaded through the owner-checked /api/orders route -->
+      <OrderAttachments
+        :order="order"
+        :language="languageStore.language"
+        :labels="orderAttachmentsLabels"
+        :get-download-url="attachmentDownloadUrl"
+      />
+
       <!-- Order Overview -->
       <div class="pt-10">
         <h2 class="text-2xl font-bold mb-6">{{ t.orderOverviewTitle }}</h2>
@@ -142,7 +150,7 @@ import { classifyApiError } from "@/lib/errors";
 import type { Cart, Contact, Customer, Order } from "@propeller-commerce/propeller-sdk-v2";
 import { useOrders } from "@propeller-commerce/propeller-v2-vue-ui";
 import type { AnyUser } from "@propeller-commerce/propeller-v2-vue-ui";
-import { OrderActions, OrderBonusItems, OrderItemCard, OrderShipments, OrderSummary, OrderTotals } from '@propeller-commerce/propeller-v2-vue-ui';
+import { OrderActions, OrderAttachments, OrderBonusItems, OrderItemCard, OrderShipments, OrderSummary, OrderTotals } from '@propeller-commerce/propeller-v2-vue-ui';
 import { useTranslations } from '@/lib/i18n/composable';
 import { track } from '@/lib/tracking/bus';
 import { orderItems } from '@/lib/tracking/events';
@@ -158,6 +166,9 @@ const orderStatusLabels = useTranslations('OrderStatus');
 const paymethodNames = useTranslations('PaymethodNames');
 const orderActionsLabels = useTranslations('OrderActions');
 const orderShipmentsLabels = useTranslations('OrderShipments');
+const orderAttachmentsLabels = useTranslations('OrderAttachments');
+const attachmentDownloadUrl = (orderId: number, attachmentId: string | number, lang: string) =>
+  `/api/orders/${orderId}/attachments/${encodeURIComponent(String(attachmentId))}?lang=${encodeURIComponent(lang)}`;
 const orderItemCardLabels = useTranslations('OrderItemCard');
 const orderBonusItemsLabels = useTranslations('OrderBonusItems');
 const orderTotalsLabels = useTranslations('OrderTotals');

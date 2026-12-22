@@ -29,5 +29,6 @@
   "placeQuoteRequest": "Offerteaanvraag plaatsen",
   "selectPaymentError": "Selecteer een betaalmethode",
   "selectCarrierError": "Selecteer een vervoerder",
-  "selectDeliveryDateError": "Selecteer een bezorgdatum"
+  "selectDeliveryDateError": "Selecteer een bezorgdatum",
+  "loadingCart": "Je winkelwagen wordt geladen…"
 }

@@ -3,10 +3,12 @@
   "COMPLETE": "Completed",
   "CONFIRMED": "Confirmed",
   "NEW": "New",
+  "ORDER": "Order",
   "PROCESSING": "Processing",
   "QUOTE_ACCEPTED": "Quote accepted",
   "QUOTE_REJECTED": "Quote rejected",
   "REQUEST": "Requested",
   "SHIPPED": "Shipped",
-  "UNFINISHED": "Unfinished"
+  "UNFINISHED": "Unfinished",
+  "VALIDATED": "Validated"
 }

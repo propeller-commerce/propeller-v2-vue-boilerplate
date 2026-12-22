@@ -197,5 +197,9 @@ export const configuration = {
       const slug = (lang && category?.slugs?.find((s: any) => s.language?.toUpperCase() === lang)?.value) || category?.slugs?.[0]?.value || ''
       return buildEntityUrl('category', category?.categoryId, slug, URL_PATTERN, language)
     },
+    /** Brand page URL for a manufacturer name: `/brand/<encodeURIComponent(name)>`. */
+    getBrandUrl(manufacturer: string, language?: string): string {
+      return localizeHref(`/brand/${encodeURIComponent(manufacturer)}`, language)
+    },
   },
 }

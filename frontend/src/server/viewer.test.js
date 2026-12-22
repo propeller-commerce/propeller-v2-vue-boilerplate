@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createViewerLookup, toViewer } from './viewer.js'
+import { createViewerLookup, fetchViewerFrom, freshViewerLookup, toViewer } from './viewer.js'
 
 const contact = {
   __typename: 'Contact',
@@ -23,6 +23,7 @@ test('toViewer keeps signed-in contacts and customers, nothing else', () => {
     companyId: 37,
     companyIds: [37, 36],
     managerOf: [37],
+    purchaserLimits: [{ companyId: 36, limit: 0 }],
   })
   assert.deepEqual(toViewer({ __typename: 'Customer', customerId: 5 }), { type: 'Customer', userId: 5, customerId: 5 })
   assert.equal(toViewer({ __typename: 'User' }), null)
@@ -114,4 +115,87 @@ test('the cache stays bounded', async () => {
   await lookup('b')
   await lookup('c')
   assert.equal(lookup.size(), 2)
+})
+
+test('a purchaser contact carries its limit per company', () => {
+  const v = toViewer({
+    __typename: 'Contact',
+    contactId: 5,
+    company: { companyId: 11 },
+    purchaseAuthorizationConfigs: {
+      items: [
+        { purchaseRole: 'PURCHASER', authorizationLimit: 500, company: { companyId: 11 } },
+        { purchaseRole: 'PURCHASER', company: { companyId: 12 } },
+        { purchaseRole: 'AUTHORIZATION_MANAGER', authorizationLimit: 9, company: { companyId: 13 } },
+      ],
+    },
+  })
+  assert.deepEqual(v.purchaserLimits, [
+    { companyId: 11, limit: 500 },
+    { companyId: 12, limit: 0 },
+  ])
+  assert.equal('purchaserLimits' in toViewer({ __typename: 'Contact', contactId: 6 }), false)
+})
+
+test('the fresh lookup asks upstream every time and fails closed', async () => {
+  let calls = 0
+  let answer = { __typename: 'Contact', contactId: 73, purchaseAuthorizationConfigs: { items: [] } }
+  const lookup = freshViewerLookup(async () => (calls++, answer))
+  assert.equal((await lookup('t')).contactId, 73)
+  answer = { __typename: 'Contact', contactId: 74 }
+  assert.equal((await lookup('t')).contactId, 74)
+  assert.equal(calls, 2)
+  assert.equal(await lookup('  '), null)
+  assert.equal(await lookup(undefined), null)
+  assert.equal(calls, 2)
+  assert.equal(await freshViewerLookup(async () => { throw new Error('down') })('t'), null)
+})
+
+test('identity lookups keep a viewer despite sub-field errors; only the strict (limit-check) fetcher refuses it', async () => {
+  const real = globalThis.fetch
+  const answer = (body, status = 200) => {
+    globalThis.fetch = async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })
+  }
+  const fetchViewer = fetchViewerFrom('https://upstream.invalid/graphql', 'k')
+  const fetchStrict = fetchViewerFrom('https://upstream.invalid/graphql', 'k', { strict: true })
+  const fresh = freshViewerLookup(fetchViewer)
+  const freshOrThrow = freshViewerLookup(fetchViewer, { throwOnFailure: true })
+  try {
+    // An error on the default company or the purchase configs (UNAUTHENTICATED there too): who it is
+    // is known, so identity lookups keep the viewer; the limit check refuses.
+    const subFieldErrors = [
+      { message: 'failed', path: ['viewer', 'purchaseAuthorizationConfigs'] },
+      { message: 'failed', path: ['viewer', 'company'] },
+      { message: 'failed' },
+      { message: 'no', path: ['viewer', 'purchaseAuthorizationConfigs'], extensions: { code: 'UNAUTHENTICATED' } },
+    ]
+    for (const error of subFieldErrors) {
+      answer({ data: { viewer: contact }, errors: [error] })
+      assert.equal(toViewer(await fetchViewer('t')).userId, 73, JSON.stringify(error))
+      assert.equal((await fresh('t')).userId, 73)
+      assert.equal((await freshOrThrow('t')).userId, 73)
+      await assert.rejects(fetchStrict('t'), JSON.stringify(error))
+    }
+    // The companies list can't hide a limit: the viewer stands for the strict fetcher too.
+    answer({ data: { viewer: contact }, errors: [{ message: 'failed', path: ['viewer', 'companies', 'items'] }] })
+    assert.equal(toViewer(await fetchStrict('t')).userId, 73)
+    // No answer: the fetchers and the throwing fresh lookup reject, the plain fresh one answers null.
+    for (const [body, status] of [[{ errors: [{ message: 'down' }] }, 502], [{ message: 'Invalid API key in request' }, 401], ['<html>gateway</html>', 200], [{ errors: [{ message: 'boom' }] }, 200]]) {
+      answer(body, status)
+      await assert.rejects(fetchViewer('t'), String(status))
+      await assert.rejects(fetchStrict('t'), String(status))
+      await assert.rejects(freshOrThrow('t'), String(status))
+      assert.equal(await fresh('t'), null)
+    }
+    // A token upstream doesn't accept (401, or UNAUTHENTICATED only and no viewer): no viewer.
+    for (const [body, status] of [[{ errors: [{ message: 'not a valid identity token' }] }, 401], [{ data: { viewer: null }, errors: [{ message: 'expired', extensions: { code: 'UNAUTHENTICATED' } }] }, 200]]) {
+      answer(body, status)
+      assert.equal(await fetchViewer('t'), null)
+      assert.equal(await fetchStrict('t'), null)
+      assert.equal(await freshOrThrow('t'), null)
+    }
+    assert.equal(await freshOrThrow(' '), null)
+  } finally {
+    globalThis.fetch = real
+  }
 })

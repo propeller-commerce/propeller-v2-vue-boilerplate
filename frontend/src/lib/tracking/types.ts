@@ -24,6 +24,7 @@ export type SourceType =
   | 'cart'
   | 'category'
   | 'search'
+  | 'brand'
   | 'cluster'
   | 'favorites'
   | 'quick_order'

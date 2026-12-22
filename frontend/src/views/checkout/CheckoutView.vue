@@ -53,7 +53,12 @@
         </template>
       </div>
 
-      <div class="flex flex-col lg:flex-row gap-8">
+      <!-- Until the cart has loaded, the steps have nothing to act on. -->
+      <div v-if="!cartStore.loaded" class="flex justify-center py-24" role="status" aria-busy="true">
+        <div class="h-10 w-10 animate-spin rounded-full border-4 border-muted border-t-primary" aria-hidden="true" />
+        <span class="sr-only">{{ t.loadingCart }}</span>
+      </div>
+      <div v-else class="flex flex-col lg:flex-row gap-8">
         <div class="lg:w-2/3 space-y-6">
           <div
             v-if="error"
@@ -487,8 +492,9 @@ import { useTranslations } from "@/lib/i18n/composable";
 import { track } from "@/lib/tracking/bus";
 import { cartItems as cartGa4Items, cartValue } from "@/lib/tracking/events";
 import { restoreManagerCart } from "@/lib/cartHelpers";
+import { inclVatCart } from "@/lib/auth/purchaseLimit";
 import { isOnAccountMethod, activePspProvider, pspApiBase, pspStashKey } from "@/lib/payments";
-import { useCheckout } from "@propeller-commerce/propeller-v2-vue-ui";
+import { useCheckout, isCheckoutAllowed } from "@propeller-commerce/propeller-v2-vue-ui";
 import type { AnyUser } from "@propeller-commerce/propeller-v2-vue-ui";
 
 import { AddressCard, AddressSelector, CartCarriers, CartOverview, CartPaymethods, CartSummary, DeliveryDate, ItemsOverview } from '@propeller-commerce/propeller-v2-vue-ui';
@@ -567,10 +573,22 @@ const paymentStartError = ref("");
 let lastInitCart: any = null;
 
 async function initializeCheckout() {
+  // On a full page load the cart arrives after mount; judge "empty" only once it has.
+  if (!cartStore.loaded) return;
   const c = cart.value as any;
   if (!c || !c.items || c.items.length === 0) {
     if (!orderPlaced.value)
       router.replace(localizeHref("/cart", languageStore.language));
+    return;
+  }
+
+  // An over-limit purchaser sends the cart for authorization from the cart page instead.
+  if (
+    !isQuoteMode.value &&
+    !orderPlaced.value &&
+    !isCheckoutAllowed(authStore.user as AnyUser, companyStore.companyId ?? undefined, inclVatCart(c))
+  ) {
+    router.replace(localizeHref("/cart", languageStore.language));
     return;
   }
 
@@ -707,8 +725,12 @@ watch(
     const onlyPayment = payMethods[0]?.code;
     const onlyCarrier = carriers[0]?.name;
     if (!onlyPayment) return;
+    // A cart outlives the session: the API refuses a stored date that has passed. Today still counts.
+    const stored = c.postageData?.requestDate as string | undefined;
     const requestDate =
-      (c.postageData?.requestDate as string | undefined) || computeFirstDeliveryDate();
+      stored && new Date(stored).setHours(0, 0, 0, 0) >= new Date().setHours(0, 0, 0, 0)
+        ? stored
+        : computeFirstDeliveryDate();
     autoAdvancedCartId.value = c.cartId;
     try {
       const updatedCart = await updateCartSettings(c.cartId, {
@@ -989,7 +1011,7 @@ function handleAfterRequestAuthorization(updatedCart: Cart) {
 }
 
 watch(
-  [() => cartStore.cart, () => authStore.isAuthenticated],
+  [() => cartStore.cart, () => cartStore.loaded, () => authStore.isAuthenticated],
   () => {
     initializeCheckout();
   },

@@ -150,6 +150,22 @@
         :labels="productTabsLabels"
       />
 
+      <!-- Bundles of the selected variant; keyed so a variant change refetches. -->
+      <ProductBundles
+        v-if="displayProduct?.productId"
+        :key="displayProduct.productId"
+        :productId="displayProduct.productId"
+        :cartId="cartStore.cartId || undefined"
+        taxZone="NL"
+        :createCart="true"
+        :showIndividualItems="true"
+        :showModal="true"
+        :onCartCreated="(cart: any) => cartStore.setCart(cart)"
+        :afterBundleAddToCart="(cart: any) => cartStore.setCart(cart)"
+        :onProceedToCheckout="() => router.push(localizeHref('/checkout', languageStore.language))"
+        :labels="productBundlesLabels"
+      />
+
       <!-- 5 ProductSliders -->
       <ProductSlider
         v-for="crossType in crossUpsellSliders"
@@ -184,6 +200,28 @@
         :addToCartLabels="addToCartLabels"
         :priceLabels="productPriceLabels"
       />
+
+      <RecentlyViewed
+        :clusterId="clusterId"
+        :cartId="cartStore.cartId || undefined"
+        taxZone="NL"
+        :showAvailability="false"
+        :showStock="true"
+        :showModal="true"
+        :createCart="true"
+        :onCartCreated="(cart: any) => cartStore.setCart(cart)"
+        :afterAddToCart="(cart: any) => cartStore.setCart(cart)"
+        :onProceedToCheckout="() => router.push(localizeHref('/checkout', languageStore.language))"
+        :onRequestQuoteClick="() => router.push(localizeHref('/checkout?mode=quote', languageStore.language))"
+        :onProductClick="(p: any) => router.push(configuration.urls.getProductUrl(p, languageStore.language))"
+        :onClusterClick="(c: any) => router.push(configuration.urls.getClusterUrl(c, languageStore.language))"
+        :labels="recentlyViewedLabels"
+        :productCardLabels="productCardLabels"
+        :clusterCardLabels="clusterCardLabels"
+        :stockLabels="itemStockLabels"
+        :addToCartLabels="addToCartLabels"
+        :priceLabels="productPriceLabels"
+      />
     </div>
   </div>
 </template>
@@ -206,7 +244,7 @@ import { isContentHidden } from "@propeller-commerce/propeller-v2-core-ui";
 import { resolveSeoTitle, resolveSeoDescription, resolveCanonicalUrl, buildJsonLdContext } from "@/lib/seo";
 import { stripHtml } from "@propeller-commerce/propeller-v2-vue-ui/shared";
 
-import { AddToCart, AddToFavorite, Breadcrumbs, ClusterConfigurator, ClusterInfo, ClusterJsonLd, ClusterOptions, ItemStock, LoginToOrderButton, ProductBulkPrices, ProductGallery, ProductPrice, ProductShortDescription, ProductSlider, ProductTabs } from '@propeller-commerce/propeller-v2-vue-ui';
+import { AddToCart, AddToFavorite, Breadcrumbs, ClusterConfigurator, ClusterInfo, ClusterJsonLd, ClusterOptions, ItemStock, LoginToOrderButton, ProductBulkPrices, ProductBundles, ProductGallery, ProductPrice, ProductShortDescription, ProductSlider, ProductTabs, RecentlyViewed, recordRecentlyViewed } from '@propeller-commerce/propeller-v2-vue-ui';
 import { useTranslations } from '@/lib/i18n/composable';
 import { track } from '@/lib/tracking/bus'
 import { trackAddToCart, trackFavoriteChange } from '@/lib/tracking/events'
@@ -221,9 +259,11 @@ const clusterOptionsLabels = useTranslations('ClusterOptions');
 const addToCartLabels = useTranslations('AddToCart');
 const addToFavoriteLabels = useTranslations('AddToFavorite');
 const productTabsLabels = useTranslations('ProductTabs');
+const productBundlesLabels = useTranslations('ProductBundles');
 const productSliderLabels = useTranslations('ProductSlider');
 const productCardLabels = useTranslations('ProductCard');
 const clusterCardLabels = useTranslations('ClusterCard');
+const recentlyViewedLabels = useTranslations('RecentlyViewed');
 
 const route = useRoute();
 const router = useRouter();
@@ -398,6 +438,12 @@ function handleClusterAddToCart(cart: any, item?: any) {
     languageStore.language,
   );
 }
+
+watch(
+  () => cluster.value?.clusterId,
+  (id) => recordRecentlyViewed('cluster', id),
+  { immediate: true },
+);
 
 // Self-reported `page_viewed`, which is why the generic router hook skips this
 // route (`lib/tracking/pageType.ts`).

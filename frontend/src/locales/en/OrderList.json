@@ -1,6 +1,7 @@
 {
   "ASC": "Asc",
   "COMPANY": "Company",
+  "COMPANY_NAME": "Company name",
   "CREATED_AT": "Created Date",
   "DESC": "Desc",
   "ID": "ID",
@@ -12,6 +13,7 @@
   "colDate": "Date",
   "colId": "ID",
   "colPrice": "Price",
+  "colSortInput": "Sort by",
   "colStatus": "Status",
   "colTerm": "Term",
   "colTotal": "Total",

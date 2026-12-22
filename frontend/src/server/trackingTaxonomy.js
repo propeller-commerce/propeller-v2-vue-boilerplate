@@ -110,6 +110,7 @@ export const PAGE_TYPES = [
     'product',
     'cluster',
     'search',
+    'brand',
     'cart',
     'checkout',
     'thank_you',

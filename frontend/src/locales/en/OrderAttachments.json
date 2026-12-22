@@ -1,0 +1,16 @@
+{
+  "attachment": "Attachment",
+  "colDate": "Date",
+  "colName": "Name",
+  "colType": "Type",
+  "download": "Download",
+  "downloadFailed": "The attachment could not be downloaded: {error} ({status}).",
+  "error401": "please sign in again",
+  "error403": "this order is not available to you",
+  "error404": "the attachment was not found",
+  "error429": "too many downloads, try again in a minute",
+  "error502": "the file is temporarily unavailable, try again later",
+  "errorSource": "the shop cannot deliver this file",
+  "errorTooLarge": "the file is too large to download here",
+  "title": "Attachments"
+}

@@ -313,6 +313,18 @@ const sortField = ref<string>((route.query.sortField as string) || ProductSortFi
 const sortOrder = ref<string>((route.query.sortOrder as string) || SortOrder.DESC)
 const viewMode = ref<'grid' | 'list'>('list')
 
+// The listing state a response belongs to. A page change (or a filter change
+// off page 1) re-runs the tracking watcher before its fetch starts, with the
+// previous response still in hand; it tracks only a response stamped with the
+// current state, so a stale results_count (and a false search_no_results)
+// never goes out under the new key.
+const trackKey = computed(
+  () =>
+    `${searchTerm.value}|${JSON.stringify(filters.value)}|${minPrice.value ?? ''}-${maxPrice.value ?? ''}|${serializeAvailability(availability.value, minStock.value) ?? ''}|${currentPage.value}`,
+)
+// The SSR-seeded response belongs to the initial state.
+const responseKey = ref(trackKey.value)
+
 let suppressQuerySync = false
 /** The listing query for the current state, with `page` optionally overridden. */
 function buildListingQuery(pageOverride?: number): Record<string, string> {
@@ -389,11 +401,22 @@ watch(
   },
 )
 
-// True when a search term is present, the grid has finished loading, and the
-// server returned zero matches. Drives the simplified empty-state UI that
-// hides the filter sidebar / toolbar / pagination and offers a homepage link.
+// Facet groups, the price range and the stock filter (the `filters_active` analytics count).
+const activeFilterCount = computed(
+  () =>
+    Object.values(filters.value).filter((v) => v.length > 0).length +
+    (minPrice.value !== undefined || maxPrice.value !== undefined ? 1 : 0) +
+    (availability.value === 'in-stock' ? 1 : 0),
+)
+
+// True when a search term is present, no filter is active, the grid has
+// finished loading, and the server returned zero matches. Drives the
+// simplified empty-state UI that hides the filter sidebar / toolbar /
+// pagination and offers a homepage link. Zero hits with a filter active keeps
+// the filters and chips so the shopper can undo it.
 const hasNoResults = computed(() =>
   !!searchTerm.value &&
+  activeFilterCount.value === 0 &&
   !filtersLoading.value &&
   itemsFound.value === 0 &&
   productsResponse.value !== null,
@@ -433,21 +456,18 @@ const searchSource = computed(() => ({
   page: currentPage.value,
 }))
 
-const activeFilterCount = computed(
-  () => Object.values(filters.value).filter((v) => v.length > 0).length,
-)
-
 watch(
-  [searchTerm, filtersLoading, productsResponse, itemsFound, currentPage],
+  [searchTerm, filtersLoading, productsResponse, itemsFound, currentPage, responseKey],
   () => {
     if (!searchTerm.value || filtersLoading.value || productsResponse.value === null) return
+    if (responseKey.value !== trackKey.value) return
     // `itemsFound` updates on EVERY refetch — filter toggle, page change,
     // language switch — not once per search. So the dedupe key carries the
     // filters and the page: without it one fruitless search emits
     // `search_no_results` five times while the user narrows filters, inflating
     // the "searched and found nothing" signal by exactly the behaviour that
     // proves they were trying.
-    const key = `${searchTerm.value}|${JSON.stringify(filters.value)}|${currentPage.value}`
+    const key = trackKey.value
     track(
       'search',
       {
@@ -518,7 +538,10 @@ function handleFiltersChange(f: AttributeFilter[]) { gridFilters.value = f }
 function handleItemsFoundChange(count: number) { itemsFound.value = count }
 function handleLoadingChange(loading: boolean) { filtersLoading.value = loading }
 function handleProductGridPageChange(p: number) { currentPage.value = p }
-function handleProductsResponse(r: ProductsResponse) { productsResponse.value = r }
+function handleProductsResponse(r: ProductsResponse) {
+  productsResponse.value = r
+  responseKey.value = trackKey.value
+}
 
 function handlePriceBoundsChange(min: number, max: number) {
   if (priceBoundsMin.value === undefined) priceBoundsMin.value = min

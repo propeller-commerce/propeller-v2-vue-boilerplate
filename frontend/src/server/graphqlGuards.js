@@ -169,3 +169,31 @@ export function isCacheableQuery(doc) {
     !selectsOrderRead(doc)
   )
 }
+
+/**
+ * Why the proxy refuses a registration step, else null. Registration has its own route
+ * (/api/register, src/server/register.js): here nobody creates a company or registers a customer,
+ * and a guest adds no company or customer address.
+ */
+export function registrationRefusal(doc, signedIn) {
+  if (selectsField(doc, 'companyCreate')) return 'Forbidden: company registration is not allowed here'
+  if (selectsField(doc, 'customerRegister')) return 'Forbidden: customer registration is not allowed here'
+  if (!signedIn && (selectsField(doc, 'companyAddressCreate') || selectsField(doc, 'customerAddressCreate'))) {
+    return 'Forbidden: sign in to add an address'
+  }
+  return null
+}
+
+/** Whether `doc` selects the field `name` anywhere (aliases, several fields, fragments). */
+export function selectsField(doc, name) {
+  let found = false
+  visit(doc, {
+    [Kind.FIELD](node) {
+      if (node.name.value === name) {
+        found = true
+        return BREAK
+      }
+    },
+  })
+  return found
+}

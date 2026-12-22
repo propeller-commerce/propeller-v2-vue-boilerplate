@@ -17,28 +17,48 @@ Learn more about the recommended Project Setup and IDE Support in the [Vue Docs 
   - the checkout steps (`orderSetStatus`, `triggerQuoteSendRequest`,
     `triggerOrderSendConfirm`) on the order this browser just placed (signed
     last-order cookie), once each, and a shopper accepting their own quotation;
-  - self-registration (`companyCreate`, `companyAddressCreate`) and a manager
-    adding a contact (`contactRegister`);
+  - a manager adding a contact (`contactRegister`);
   - order reads (`order`, `orders`, `orderGetPDF`, `quoteGetPDF`) for the order's
     verified owner or the browser that just placed it. **The account order,
     quote and thank-you pages need this key**: without it every order read is
-    refused.
+    refused;
+  - order attachment downloads (`GET /api/orders/:orderId/attachments/:attachmentId`):
+    the order's attachment list, for the verified owner's own non-draft order.
+    The file is fetched only from https URLs under `ORDER_ATTACHMENT_HOSTS`
+    (comma-separated `host[/path-prefix]`; default Propeller's attachment buckets
+    `firebasestorage.googleapis.com/v0/b/attachments.helice.cloud/` and
+    `…/staging.attachments.helice.cloud/`) with the caller's own session token
+    (Firebase Storage only) and streamed, at most 25 MB.
 
   The PSP routes and webhooks (Mollie, MultiSafepay) and PunchOut use it
-  server-side as well.
+  server-side as well, and so does `/api/account/contact-login` (a manager
+  creating or removing a contact's login: the contact read, `contactCreateAccount`,
+  `contactDeleteAccount`). That route first checks, with an uncached viewer
+  lookup, that the caller manages the company and every other company the
+  contact is in, and that the contact isn't the caller.
+
+  Self-registration runs in `/api/register` (`src/server/register.js`): the form
+  posts once, and the server creates the company, its contact and addresses from
+  allowlisted fields, rate-limited per IP and in total (`REGISTRATION_LIMIT_PER_IP`,
+  `REGISTRATION_LIMIT_TOTAL`). It signs the new account in and sets the session
+  cookies itself, so no token reaches the browser, and a failed step deletes what
+  the earlier ones created (logins included, so the email is free again). A
+  customer registers on the storefront key: without the order-editor key only
+  company accounts are refused. The proxy refuses `companyCreate` and
+  `customerRegister` from anyone, and `contactRegister`, `companyAddressCreate`
+  and `customerAddressCreate` from guests.
 
 Every request the proxy elevates must be the SDK's own document, pinned by the
 sha256 of its printed text (`SDK_DOCUMENT_HASHES` in
-`src/server/orderEditorRouting.js`, `REGISTRATION_DOCUMENT_HASHES` in
-`src/server/registrationRouting.js`), so a caller can't choose what the
+`src/server/orderEditorRouting.js`), so a caller can't choose what the
 order-editor key selects. **An SDK upgrade that changes one of those documents
-needs the hash lists updated**: `npm run test:server` fails until they match, and
+needs the hash list updated**: `npm run test:server` fails until they match, and
 until then the affected pages are refused.
 
 Two more server settings that protect the proxy:
 
 - `COOKIE_SIGNING_SECRET`: HMAC secret for the signed cookies (last order,
-  registration, punchout, Prepr preview). Empty: derived from the order-editor
+  punchout, Prepr preview). Empty: derived from the order-editor
   key, with a warning. Set it in production.
 - `TRUSTED_PROXY_HOPS`: reverse proxies that append to `X-Forwarded-For`
   (default 1 = nginx; 2 with a CDN or load balancer in front). Rate limits and
@@ -230,6 +250,33 @@ reCAPTCHA v3 is opt-in: set both `RECAPTCHA_SECRET_KEY` and
 The script loads only on pages with a protected form, and the server rejects a
 missing or low-scoring token (400) and fails closed when Google is unreachable
 (503). It sets Google cookies, so EU shops need cookie consent first.
+
+## Content Security Policy
+
+Every response carries a CSP with a fresh nonce (`src/server/securityHeaders.js`): a script runs
+only with that response's nonce, so HTML injected into a page (CMS text, a description, a rendering
+bug) can't run script or inline handlers (`onerror=…`). The server puts the nonce on the
+template's scripts, the SSR state script and the app's own head scripts (`useHead`, e.g. the Prepr
+snippet), never on rendered page content, and `'strict-dynamic'` trusts what those load (gtag, GTM,
+reCAPTCHA). Inline styles stay allowed. The punchout transfer page keeps its own policy: it
+submits from `<body onload>`, which a nonce can't cover.
+
+Adding a script of your own:
+
+- **A script file** (`src`), from app code (a component, a store, `useHead({ script: [{ src }] })`):
+  code that runs with the nonce may load it (`'strict-dynamic'`).
+- **Inline script content**: in `index.html` or a `useHead`; the server puts the nonce on both. A
+  script the app's own code inserts at runtime (a `useHead` after client-side navigation, a created
+  `<script>` element) runs under `'strict-dynamic'`; browsers without `'strict-dynamic'` would
+  block it without the nonce. Script markup injected as HTML (`v-html`, `innerHTML`) never runs.
+- No inline event handlers in markup (`onclick="…"`): they can't carry a nonce. Use Vue handlers.
+- **GTM** (`VITE_GTM_KEY`): the loader gets the page nonce and GTM passes it on to Custom HTML tags.
+  Custom JavaScript variables need `'unsafe-eval'`, which the production policy doesn't allow: use
+  Custom Templates ([Google's CSP guide](https://developers.google.com/tag-platform/security/guides/csp)).
+
+Violations are reported to `/api/csp-report` and logged once per kind an hour (`[csp] blocked …`),
+with the page path only. `CSP_MODE=report-only` keeps the previous policy (`'unsafe-inline'`) enforced and only
+reports the nonce policy: use it while you check a new third-party script, then remove it.
 
 ## Strapi preview
 

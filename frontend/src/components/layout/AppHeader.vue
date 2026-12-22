@@ -306,7 +306,8 @@ import { useMenuStore } from '@/stores/menu'
 import { graphqlClient } from '@/lib/api'
 import { useCart } from '@propeller-commerce/propeller-v2-vue-ui'
 import type { AnyUser } from '@propeller-commerce/propeller-v2-vue-ui'
-import { configuration, localizeHref, stripLanguagePrefix, detectLanguageFromPath } from '@/lib/config'
+import { configuration, localizeHref, stripLanguagePrefix, detectLanguageFromPath, portalMode } from '@/lib/config'
+import { queryForLanguageSwitch } from '@/lib/listingParams'
 import { restoreManagerCart } from '@/lib/cartHelpers'
 import { mergeAnonymousCart, fetchActiveCart as fetchActiveCartShared, initCart } from '@propeller-commerce/propeller-v2-vue-ui'
 
@@ -454,10 +455,12 @@ const topBarAnnouncementEnabled = !!topBarAnnouncement
 const showVatToggle = ref(true)
 const showLanguageSwitcher = ref(true)
 const availableLanguages = ref(['EN', 'NL'])
-const showSearch = ref(true)
+// Closed shop: a visitor gets no catalog parts in the header.
+const catalogLocked = computed(() => portalMode === 'closed' && !authStore.isAuthenticated)
+const showSearch = computed(() => !catalogLocked.value)
 const showAccount = ref(true)
-const showCart = ref(true)
-const showCategoriesMenu = ref(true)
+const showCart = computed(() => !catalogLocked.value)
+const showCategoriesMenu = computed(() => !catalogLocked.value)
 const categoriesMenuLabel = computed(() => headerLabels.value.browseCategories)
 // Contact-only: the machines section reads the contact's MY_INSTALLATIONS, so
 // the nav entry only appears for a logged-in contact. Mirrors propeller-next's
@@ -654,10 +657,10 @@ function switchLanguage(lang: string) {
   // Drop the SSR tree (previous language) so <Menu> refetches.
   menuStore.clearTree()
   // Compute "the same page in the new language" by stripping any existing prefix
-  // off the current path, then re-applying via localizeHref. Preserve query/hash.
+  // off the current path, then re-applying via localizeHref. Keep query/hash, minus attribute filters.
   const canonical = stripLanguagePrefix(route.path)
   const target = localizeHref(canonical, lang)
-  router.push({ path: target, query: route.query, hash: route.hash })
+  router.push({ path: target, query: queryForLanguageSwitch(route.query), hash: route.hash })
 }
 
 function handleCategoryClick(category: Category) {
@@ -669,7 +672,8 @@ function handleCategoryClick(category: Category) {
 function handleLogout() {
   authStore.logout()
   cartStore.setCart(null)
-  router.push(localizeHref('/', languageStore.language))
+  // Home, or the login page in a closed shop (home would only redirect there).
+  router.push(localizeHref(portalMode === 'closed' ? '/login' : '/', languageStore.language))
 }
 
 // Collapse the mobile search once the viewport reaches md (where the full bar

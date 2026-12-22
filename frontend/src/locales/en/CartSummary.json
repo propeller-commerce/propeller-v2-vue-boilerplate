@@ -11,5 +11,6 @@
   "totalExclVat": "Total excl. VAT:",
   "totalVat": "Total VAT:",
   "transactionCosts": "Transaction costs:",
-  "vat": "VAT"
+  "vat": "VAT",
+  "appliedPromotions": "Applied promotions"
 }

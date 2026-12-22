@@ -273,7 +273,7 @@ function derivePriceBounds(resp: ProductsResponse | null): { min: number; max: n
 const seededBounds = derivePriceBounds(seededProducts);
 const priceBoundsMin = ref<number | undefined>(seededBounds?.min);
 const priceBoundsMax = ref<number | undefined>(seededBounds?.max);
-const itemsFound = ref(0);
+const itemsFound = ref((seededProducts?.itemsFound as number | undefined) ?? 0);
 const filtersLoading = ref(false);
 
 function readNumberQuery(value: any): number | undefined {

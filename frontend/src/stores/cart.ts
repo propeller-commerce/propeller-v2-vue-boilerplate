@@ -16,6 +16,8 @@ function loadCartFromStorage(): Cart | null {
 export const useCartStore = defineStore('cart', () => {
   const cart = ref<Cart | null>(loadCartFromStorage())
   const isOpen = ref(false)
+  // False until the client entry has reconciled the cart after SSR; set by setCart and hydrateFromStorage.
+  const loaded = ref(false)
 
   const cartId = computed(() => cart.value?.cartId ?? null)
 
@@ -31,6 +33,7 @@ export const useCartStore = defineStore('cart', () => {
 
   function setCart(c: Cart | null) {
     cart.value = c
+    loaded.value = true
     if (c) safeStorage.setItem('cart', JSON.stringify(c))
     else safeStorage.removeItem('cart')
   }
@@ -53,6 +56,7 @@ export const useCartStore = defineStore('cart', () => {
     if (!isBrowser) return
     const stored = loadCartFromStorage()
     if (stored) cart.value = stored
+    loaded.value = true
   }
 
   function saveCart(c: Cart) {
@@ -85,7 +89,7 @@ export const useCartStore = defineStore('cart', () => {
   }
 
   return {
-    cart, cartId, isOpen, itemCount, totalPrice,
+    cart, cartId, isOpen, loaded, itemCount, totalPrice,
     setCart, saveCart, clearCart, hydrateFromStorage, openCart, closeCart, toggleCart,
   }
 })
