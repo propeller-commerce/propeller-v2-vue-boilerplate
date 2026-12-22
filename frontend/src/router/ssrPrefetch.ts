@@ -124,9 +124,9 @@ function listingOptions(
  * user. The seeded state serializes into `__INITIAL_STATE__` and the client
  * hydrates to it identically.
  */
-function seedAuth(infra: ServerInfra): void {
+function seedAuth(infra: ServerInfra, ctx: SSRContext): void {
   if (infra.user) {
-    useAuthStore().hydrateFromServer(infra.user)
+    useAuthStore(ctx.pinia).hydrateFromServer(infra.user)
   }
 }
 
@@ -141,10 +141,10 @@ export async function prefetchProduct(
   if (!Number.isFinite(productId)) return
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const product = await fetchProduct(infra, productId, lang)
   if (product) {
-    useSsrCatalogStore().setSeed(route.fullPath, { kind: 'product', data: product })
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'product', data: product })
   } else {
     // Also covers a product outside the visitor's assortment, which resolves
     // to null — without this the route renders 200 with no product.
@@ -161,14 +161,14 @@ export async function prefetchCategory(
   if (!Number.isFinite(categoryId)) return
   const lang = routeLanguage(route, ctx)
   const infra = await getListingInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const category = await fetchCategory(
     infra,
     categoryId,
     listingOptions(route, ProductSortField.CATEGORY_ORDER),
   )
   if (category) {
-    useSsrCatalogStore().setSeed(route.fullPath, { kind: 'category', data: category })
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'category', data: category })
   }
 }
 
@@ -183,14 +183,14 @@ export async function prefetchSearch(
     : (termParam as string) || ''
   const lang = routeLanguage(route, ctx)
   const infra = await getListingInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const products = await fetchSearch(
     infra,
     term,
     listingOptions(route, ProductSortField.RELEVANCE),
   )
   if (products) {
-    useSsrCatalogStore().setSeed(route.fullPath, {
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, {
       kind: 'search',
       term,
       data: products,
@@ -217,7 +217,7 @@ export async function prefetchCmsPage(
   }
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const extraHeaders = preprHeadersFrom(ctx)
   const page = await fetchCmsPage(infra, slug, {
@@ -227,7 +227,7 @@ export async function prefetchCmsPage(
     noStore: preview,
   })
   if (page) {
-    useSsrCatalogStore().setSeed(route.fullPath, { kind: 'cms', data: page })
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'cms', data: page })
   } else {
     ctx.status = 404
   }
@@ -263,7 +263,7 @@ export async function prefetchHome(
 ): Promise<void> {
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const page = await fetchCmsPage(infra, 'home', {
     locale: previewLocaleFrom(ctx) || lang,
@@ -272,7 +272,7 @@ export async function prefetchHome(
     noStore: preview || !!preprHeadersFrom(ctx),
   })
   if (page) {
-    useSsrCatalogStore().setSeed(route.fullPath, { kind: 'cms', data: page })
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'cms', data: page })
   }
 }
 
@@ -283,13 +283,13 @@ export async function prefetchBlog(
 ): Promise<void> {
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const articles = await fetchCmsArticles(infra, lang, {
     preview,
     extraHeaders: preprHeadersFrom(ctx),
   })
-  useSsrCatalogStore().setSeed(route.fullPath, { kind: 'cms-articles', data: articles })
+  useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'cms-articles', data: articles })
 }
 
 /** Blog post (`/blog/:slug`) — fetch one article; 404 on a genuine miss. */
@@ -304,14 +304,14 @@ export async function prefetchBlogPost(
   }
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const preview = inPreview(ctx)
   const article = await fetchCmsArticle(infra, slug, lang, {
     preview,
     extraHeaders: preprHeadersFrom(ctx),
   })
   if (article) {
-    useSsrCatalogStore().setSeed(route.fullPath, { kind: 'cms-article', data: article })
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'cms-article', data: article })
   } else {
     ctx.status = 404
   }
@@ -326,10 +326,10 @@ export async function prefetchCluster(
   if (!Number.isFinite(clusterId)) return
   const lang = routeLanguage(route, ctx)
   const infra = await getServerInfra(ctx.cookies, lang)
-  seedAuth(infra)
+  seedAuth(infra, ctx)
   const cluster = await fetchCluster(infra, clusterId, lang)
   if (cluster) {
-    useSsrCatalogStore().setSeed(route.fullPath, { kind: 'cluster', data: cluster })
+    useSsrCatalogStore(ctx.pinia).setSeed(route.fullPath, { kind: 'cluster', data: cluster })
   } else {
     ctx.status = 404
   }

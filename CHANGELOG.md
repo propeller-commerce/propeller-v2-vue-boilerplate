@@ -5,6 +5,17 @@ All notable changes to the propeller-vue boilerplate are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.24.4] - 2026-12-22
+
+### Security
+
+- **A page never holds another visitor's account.** When a logged-in user and someone else opened a page at the
+  same moment, the server could write the user's name, e-mail address and company addresses into the other
+  visitor's page: after waiting for the API, the page loaders took whichever Pinia was active in the process.
+  They now use their own request's Pinia (`ssrContext.pinia`), and a test fails on a store resolved without it.
+  Shops scaffolded from an earlier version need this change in `src/router/ssrPrefetch.ts`,
+  `src/entry-server.ts` and `src/lib/server-context.ts`. (PWP-1163)
+
 ## [1.24.3] - 2026-11-20
 
 ### Fixed

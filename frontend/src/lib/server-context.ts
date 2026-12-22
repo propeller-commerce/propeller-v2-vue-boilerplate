@@ -7,7 +7,14 @@
  * entry and the data seam (`src/lib/server.ts`) can import the type without a
  * dependency cycle.
  */
+import type { Pinia } from 'pinia'
+
 export interface SSRContext {
+  /**
+   * This request's Pinia. Loaders resolve stores against it: after an `await` the global active
+   * Pinia may belong to another request rendering at the same time.
+   */
+  pinia?: Pinia
   /** Raw `Cookie` header value of the incoming request, or '' if none. */
   cookieHeader: string
   /** Parsed cookies, name → value. */

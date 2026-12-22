@@ -94,6 +94,7 @@ export async function render(
   // Make request-scoped data (cookies, server GraphQL client) reachable from
   // route loaders and `App.vue` via inject.
   app.provide('ssrContext', ssrContext)
+  ssrContext.pinia = pinia
 
   // Seed the VAT preference store from the request cookie so SSR renders the
   // right gross/net prices and the hydration snapshot matches.
@@ -173,7 +174,7 @@ export async function render(
       // Store, not the URL: it is cookie-seeded above and the router guard has
       // already applied any prefix, so it covers unprefixed pages too.
       const tree = await fetchMenu(getAnonymousInfra(useLanguageStore(pinia).language), rootId)
-      const menuStore = useMenuStore()
+      const menuStore = useMenuStore(pinia)
       menuStore.setTree(tree)
       // Seed the id too: if the client ever has to fetch the menu itself — which
       // is exactly what happens after a language switch clears the tree — it
