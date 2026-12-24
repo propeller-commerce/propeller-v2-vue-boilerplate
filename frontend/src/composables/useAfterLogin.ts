@@ -10,14 +10,13 @@
  */
 
 import { computed } from 'vue'
-import { CartService } from '@propeller-commerce/propeller-sdk-v2'
 import type { Cart, Contact, Customer } from '@propeller-commerce/propeller-sdk-v2'
 import { mergeAnonymousCart, useCart, type AnyUser } from '@propeller-commerce/propeller-v2-vue-ui'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import { useCompanyStore } from '@/stores/company'
 import { useLanguageStore } from '@/stores/language'
-import { graphqlClient } from '@/lib/api'
+import { graphqlClient, services } from '@/lib/api'
 import { configuration } from '@/lib/config'
 import { trackLogin } from '@/lib/tracking/bootstrap'
 
@@ -78,7 +77,7 @@ export function useAfterLogin() {
 
       if (anonymousCart.cartId && anonymousCart.cartId !== targetCart.cartId) {
         try {
-          await new CartService(graphqlClient).deleteCart({ id: anonymousCart.cartId })
+          await services.cart.deleteCart({ id: anonymousCart.cartId })
         } catch (e) {
           console.error('[auth] Failed to delete anonymous cart', e)
         }

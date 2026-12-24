@@ -77,6 +77,12 @@ test('order reads are never cached, whoever sends them', () => {
   }
 })
 
+test('carts are never cached', () => {
+  const cacheable = (q) => isCacheableQuery(parseDocument(q))
+  assert.equal(cacheable('query cart($cartId: String!) { cart(id: $cartId) { cartId } }'), false)
+  assert.equal(cacheable('query carts($input: CartSearchInput) { carts(input: $input) { itemsFound } }'), false)
+})
+
 test('selectsOrderRead: an order field anywhere in a query, never the checkout mutation', () => {
   const reads = (q) => selectsOrderRead(parseDocument(q))
   assert.equal(reads('{ order(orderId: 1) { id } }'), true)

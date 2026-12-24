@@ -558,13 +558,6 @@ const step3Submitted = ref(false);
 const quoteReference = ref("");
 const quoteNotes = ref("");
 const orderPlaced = ref(false);
-// Idempotency guard for the PSP retry path: placeOrder converts the cart to an
-// order server-side, and a payment-start failure keeps the cart for retry.
-// Without this, a second Place Order click re-runs placeOrder on the SAME cart
-// and (if the backend isn't idempotent) strands another UNFINISHED order. We
-// remember the orderId this cart already produced and, on retry, skip straight
-// to starting payment for that same order.
-const placedOrder = ref<{ cartId: string; orderId: number } | null>(null);
 // Surfaced when starting the Mollie payment fails after the order was placed —
 // the order stays UNFINISHED and the cart is kept, so the shopper can retry.
 const paymentStartError = ref("");
@@ -705,6 +698,12 @@ function computeFirstDeliveryDate(): string {
 // to step 4, making step 3 unreachable in single-option carts.
 const autoAdvancedCartId = ref<string | null>(null);
 
+// Nothing to choose in step 3: the auto-advance below (or Continue) saves the only payment method
+// and carrier together, so the preselected method isn't saved on its own as well.
+function nothingToChoose(c: any): boolean {
+  return !isQuoteMode.value && c?.payMethods?.length === 1 && !!c.payMethods[0]?.code && (c.carriers?.length ?? 0) <= 1;
+}
+
 // Auto-advance step 3 → 4 when the cart offers only ONE payment method and at
 // most ONE carrier. Preselects payment + carrier (if any) + the first available
 // delivery date, persists via `updateCartSettings`, then jumps to step 4. Falls
@@ -714,17 +713,12 @@ watch(
   [currentStep, cart, isQuoteMode],
   async () => {
     if (currentStep.value !== 3) return;
-    if (isQuoteMode.value) return;
     const c = cart.value as any;
     if (!c?.cartId) return;
     if (autoAdvancedCartId.value === c.cartId) return;
-    const payMethods = (c.payMethods ?? []) as { code?: string }[];
-    const carriers = (c.carriers ?? []) as { name?: string }[];
-    if (payMethods.length !== 1) return;
-    if (carriers.length > 1) return;
-    const onlyPayment = payMethods[0]?.code;
-    const onlyCarrier = carriers[0]?.name;
-    if (!onlyPayment) return;
+    if (!nothingToChoose(c)) return;
+    const onlyPayment = c.payMethods[0].code as string;
+    const onlyCarrier = c.carriers?.[0]?.name as string | undefined;
     // A cart outlives the session: the API refuses a stored date that has passed. Today still counts.
     const stored = c.postageData?.requestDate as string | undefined;
     const requestDate =
@@ -789,7 +783,7 @@ watch(
 async function handlePaymethodSelect(code: string) {
   selectedPayment.value = code;
   const c = cart.value as any;
-  if (!c?.cartId || c.paymentData?.method === code) return;
+  if (!c?.cartId || c.paymentData?.method === code || nothingToChoose(c)) return;
   try {
     const updatedCart = await updateCartSettings(c.cartId, { paymentMethod: code });
     if (updatedCart) {
@@ -870,26 +864,17 @@ async function handlePlaceOrder(reference?: string, notes?: string) {
 
   const cartId = (cart.value as any).cartId;
 
-  // Retry after a payment-start failure: this cart was already converted to an
-  // order by a prior placeOrder. Reuse that orderId and re-run only the PSP
-  // hand-off instead of placing the order again (which would strand a duplicate
-  // UNFINISHED order on a non-idempotent backend).
-  const alreadyPlaced =
-    goesThroughPsp && placedOrder.value && placedOrder.value.cartId === cartId
-      ? placedOrder.value.orderId
-      : null;
-
-  const result = alreadyPlaced
-    ? ({ ok: true as const, data: { orderId: alreadyPlaced } })
-    : await placeOrder(cartId, {
-        isQuoteMode: quote,
-        reference,
-        notes,
-        orderStatus,
-        // A PSP order is finalized later by the payment webhook (on paid): don't
-        // send the confirmation email / clear the backend cart at placement.
-        ...(goesThroughPsp ? { finalizeOrder: false } : {}),
-      });
+  // A retry after a payment that didn't start or finish places a new order: the first one
+  // keeps the address, payment method and reference it was placed with.
+  const result = await placeOrder(cartId, {
+    isQuoteMode: quote,
+    reference,
+    notes,
+    orderStatus,
+    // A PSP order is finalized later by the payment webhook (on paid): don't
+    // send the confirmation email / clear the backend cart at placement.
+    ...(goesThroughPsp ? { finalizeOrder: false } : {}),
+  });
 
   if (!result.ok) {
     orderPlaced.value = false;
@@ -897,9 +882,6 @@ async function handlePlaceOrder(reference?: string, notes?: string) {
   }
 
   const orderId = result.data.orderId;
-  // Remember the order this cart produced so a payment-start retry reuses it.
-  // Only PSP orders keep the cart around to retry against.
-  if (goesThroughPsp) placedOrder.value = { cartId, orderId };
 
   // PSP step: hand off to the provider's hosted checkout.
   if (goesThroughPsp && psp) {

@@ -26,13 +26,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRouter } from "vue-router";
-import { CartService } from "@propeller-commerce/propeller-sdk-v2";
 import type { Cart, Contact, Customer } from "@propeller-commerce/propeller-sdk-v2";
 import { useAuthStore } from "@/stores/auth";
 import { useCartStore } from "@/stores/cart";
 import { useCompanyStore } from "@/stores/company";
 import { useLanguageStore } from "@/stores/language";
-import { graphqlClient } from "@/lib/api";
+import { graphqlClient, services } from "@/lib/api";
 import { configuration, localizeHref } from "@/lib/config";
 import { track } from "@/lib/tracking/bus";
 import { trackLogin } from "@/lib/tracking/bootstrap";
@@ -141,7 +140,7 @@ async function handleAfterRegistration(
 
     if (anonymousCart.cartId && anonymousCart.cartId !== targetCart.cartId) {
       try {
-        await new CartService(graphqlClient).deleteCart({
+        await services.cart.deleteCart({
           id: anonymousCart.cartId,
         });
       } catch (e) {

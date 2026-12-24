@@ -157,8 +157,8 @@ export function selectsOrderRead(doc) {
 
 /**
  * Whether an anonymous response to this document may be cached: queries only
- * (every operation in the document), never `viewer`, the account query, and never
- * an order read.
+ * (every operation in the document), never `viewer`, the account query, never an
+ * order read and never a cart: a guest's cart changes with every step.
  */
 export function isCacheableQuery(doc) {
   const ops = doc.definitions.filter((d) => d.kind === Kind.OPERATION_DEFINITION)
@@ -166,7 +166,9 @@ export function isCacheableQuery(doc) {
     ops.length > 0 &&
     ops.every((op) => op.operation === 'query') &&
     !ops.some((op) => op.selectionSet.selections.some((s) => s.kind === Kind.FIELD && s.name.value === 'viewer')) &&
-    !selectsOrderRead(doc)
+    !selectsOrderRead(doc) &&
+    !selectsField(doc, 'cart') &&
+    !selectsField(doc, 'carts')
   )
 }
 

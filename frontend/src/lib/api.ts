@@ -2,7 +2,6 @@ import {
   GraphQLClient,
   ProductService,
   CategoryService,
-  CartService,
   OrderService,
   type GraphQLClientConfig,
 } from '@propeller-commerce/propeller-sdk-v2'
@@ -100,5 +99,5 @@ export const services = createServices(graphqlClient)
 // provider tree) instead.
 export const productService = new ProductService(graphqlClient)
 export const categoryService = new CategoryService(graphqlClient)
-export const cartService = new CartService(graphqlClient)
+export const cartService = services.cart
 export const orderService = new OrderService(graphqlClient)

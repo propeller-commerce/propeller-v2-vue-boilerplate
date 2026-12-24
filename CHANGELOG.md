@@ -5,6 +5,23 @@ All notable changes to the propeller-vue boilerplate are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.1] - 2026-12-24
+
+### Dependencies
+
+- `@propeller-commerce/propeller-v2-vue-ui` ^0.34.1, with core-ui 0.13.4: the checkout fix and the cart-call fix below need it.
+
+### Fixed
+
+- **Checking out again after leaving the payment page works.** It ended in "This operation is not allowed", because
+  the API answered with the first order. Checkout now places a new order from the cart as it is at that moment, also
+  when only the address, payment method or reference changed.
+- **A guest's cart is never answered from the server's response cache.** The GraphQL proxy kept an anonymous `cart`
+  query for up to 24 hours, so a guest could get their cart back as it was before the last changes.
+- **Cart calls no longer overlap.** The API refuses a write to a cart while another one is running
+  (`CART_CONCURRENT_WRITE_ERROR`); core-ui now sends them one after the other. Checkout step 3 with one payment method
+  and at most one carrier saves both in one call.
+
 ## [1.25.0] - 2026-12-22
 
 ### Dependencies

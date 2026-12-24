@@ -295,7 +295,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Menu as MenuIcon, ChevronDown, Check, Globe, Search as SearchIcon, X as XIcon } from 'lucide-vue-next'
-import { CartService, PurchaseRole } from '@propeller-commerce/propeller-sdk-v2';
+import { PurchaseRole } from '@propeller-commerce/propeller-sdk-v2';
 import type { Cart, Category, Company, Contact, Customer } from '@propeller-commerce/propeller-sdk-v2'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
@@ -303,7 +303,7 @@ import { useCompanyStore } from '@/stores/company'
 import { usePriceStore } from '@/stores/price'
 import { useLanguageStore } from '@/stores/language'
 import { useMenuStore } from '@/stores/menu'
-import { graphqlClient } from '@/lib/api'
+import { graphqlClient, services } from '@/lib/api'
 import { useCart } from '@propeller-commerce/propeller-v2-vue-ui'
 import type { AnyUser } from '@propeller-commerce/propeller-v2-vue-ui'
 import { configuration, localizeHref, stripLanguagePrefix, detectLanguageFromPath, portalMode } from '@/lib/config'
@@ -589,7 +589,7 @@ async function handleAfterLogin(
 
     if (anonymousCart.cartId && anonymousCart.cartId !== targetCart.cartId) {
       try {
-        await new CartService(graphqlClient).deleteCart({ id: anonymousCart.cartId })
+        await services.cart.deleteCart({ id: anonymousCart.cartId })
       } catch (e) {
         console.error('[auth] Failed to delete anonymous cart', e)
       }
